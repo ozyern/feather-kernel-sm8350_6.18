@@ -90,8 +90,9 @@ struct dwc3_qcom {
 
 	/* cable state from the charger, for boards without extcon */
 	struct notifier_block	psy_nb;
-	struct work_struct	psy_work;
+	struct delayed_work	psy_work;
 	bool			vbus_seen;
+	bool			vbus_check;
 	bool			vbus_lost;
 
 	enum usb_dr_mode	mode;
@@ -173,7 +174,7 @@ static int dwc3_qcom_host_notifier(struct notifier_block *nb,
  */
 static void dwc3_qcom_psy_work(struct work_struct *work)
 {
-	struct dwc3_qcom *qcom = container_of(work, struct dwc3_qcom, psy_work);
+	struct dwc3_qcom *qcom = container_of(to_delayed_work(work), struct dwc3_qcom, psy_work);
 	union power_supply_propval val;
 	struct power_supply *psy;
 	int ret;
@@ -191,12 +192,20 @@ static void dwc3_qcom_psy_work(struct work_struct *work)
 
 	if (val.intval) {
 		qcom->vbus_seen = true;
+		qcom->vbus_check = false;
 		if (!qcom->vbus_lost)
 			return;
 		qcom->vbus_lost = false;
 	} else {
 		if (!qcom->vbus_seen || qcom->vbus_lost)
 			return;
+		/* The charger drops out for a moment when it changes the mode. */
+		if (!qcom->vbus_check) {
+			qcom->vbus_check = true;
+			queue_delayed_work(system_freezable_wq, &qcom->psy_work, HZ);
+			return;
+		}
+		qcom->vbus_check = false;
 		qcom->vbus_lost = true;
 	}
 	dwc3_qcom_vbus_override_enable(qcom, !qcom->vbus_lost);
@@ -211,7 +220,7 @@ static int dwc3_qcom_psy_notifier(struct notifier_block *nb,
 
 	/* Clocks are off during system sleep, the freezable queue waits. */
 	if (event == PSY_EVENT_PROP_CHANGED && !strcmp(psy->desc->name, "usb"))
-		queue_work(system_freezable_wq, &qcom->psy_work);
+		queue_delayed_work(system_freezable_wq, &qcom->psy_work, 0);
 
 	return NOTIFY_DONE;
 }
@@ -592,7 +601,7 @@ static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
 
 	/* The cable may have changed during sleep. */
 	if (qcom->psy_nb.notifier_call)
-		queue_work(system_freezable_wq, &qcom->psy_work);
+		queue_delayed_work(system_freezable_wq, &qcom->psy_work, 0);
 
 	return 0;
 }
@@ -955,7 +964,7 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 	pm_runtime_forbid(dev);
 
 	if (!qcom->edev && of_machine_is_compatible("oplus,sm8350")) {
-		INIT_WORK(&qcom->psy_work, dwc3_qcom_psy_work);
+		INIT_DELAYED_WORK(&qcom->psy_work, dwc3_qcom_psy_work);
 		qcom->psy_nb.notifier_call = dwc3_qcom_psy_notifier;
 		if (power_supply_reg_notifier(&qcom->psy_nb))
 			qcom->psy_nb.notifier_call = NULL;
@@ -987,7 +996,7 @@ static void dwc3_qcom_remove(struct platform_device *pdev)
 
 	if (qcom->psy_nb.notifier_call) {
 		power_supply_unreg_notifier(&qcom->psy_nb);
-		cancel_work_sync(&qcom->psy_work);
+		cancel_delayed_work_sync(&qcom->psy_work);
 	}
 
 	of_platform_depopulate(&pdev->dev);

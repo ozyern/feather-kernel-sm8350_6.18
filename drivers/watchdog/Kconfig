@@ -881,6 +881,13 @@ config TEGRA_WATCHDOG
 	  To compile this driver as a module, choose M here: the
 	  module will be called tegra_wdt.
 
+config HAVEN_VWDT
+	bool "Haven hypervisor watchdog"
+	depends on ARCH_QCOM && HAVE_ARM_SMCCC && OF
+	help
+	  Feed the virtual watchdog of the Haven hypervisor on Qualcomm SM8350.
+	  It resets the device when the kernel locks up.
+
 config QCOM_WDT
 	tristate "QCOM watchdog"
 	depends on HAS_IOMEM

@@ -36,8 +36,12 @@ struct martini_dsi_mode_caps {
 	const char *name;
 	unsigned long bit_clk_rate;
 	u32 transfer_time_us;
-	/* Bit mask of the modes in this list that need no full mode set. */
-	u32 seamless;
+	/*
+	 * Bit mask of the modes in this list that the HAL may switch to. It
+	 * refuses all others, also with a full mode set, while the framework
+	 * already draws at the new size.
+	 */
+	u32 allowed_switch;
 };
 
 struct martini_dsi_panel_caps {
@@ -54,10 +58,10 @@ struct martini_dsi_panel_caps {
 
 /* In the order the connector lists them. */
 static const struct martini_dsi_mode_caps amb670yf01_mode_caps[] = {
-	{ "1440x3216x120", 1372000000, 7700, BIT(0) | BIT(1) },
-	{ "1440x3216x60", 1372000000, 7700, BIT(0) | BIT(1) },
-	{ "1080x2412x120", 825600000, 6000, BIT(2) | BIT(3) },
-	{ "1080x2412x60", 825600000, 6000, BIT(2) | BIT(3) },
+	{ "1440x3216x120", 1372000000, 7700, GENMASK(3, 0) },
+	{ "1440x3216x60", 1372000000, 7700, GENMASK(3, 0) },
+	{ "1080x2412x120", 825600000, 6000, GENMASK(3, 0) },
+	{ "1080x2412x60", 825600000, 6000, GENMASK(3, 0) },
 };
 
 static const struct martini_dsi_panel_caps martini_dsi_panels[] = {
@@ -132,7 +136,7 @@ static int martini_dsi_add_connector_caps(struct msm_dsi *dsi,
 					 caps_info->modes[i].name,
 					 caps_info->modes[i].bit_clk_rate,
 					 caps_info->modes[i].transfer_time_us,
-					 caps_info->modes[i].seamless);
+					 caps_info->modes[i].allowed_switch);
 		ret = martini_dsi_add_blob(connector, "mode_properties", caps, len);
 		if (ret)
 			return ret;

@@ -13,13 +13,16 @@
  */
 
 #include <linux/backlight.h>
+#include <linux/cleanup.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
+#include <linux/init.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/regulator/consumer.h>
+#include <linux/slab.h>
 #include <linux/spinlock.h>
 
 #include <drm/display/drm_dsc.h>
@@ -59,7 +62,7 @@ struct amb670yf01_cmd {
 	u8 type;
 	u8 wait_ms;
 	u8 len;
-	u8 data[23];
+	u8 data[32];
 };
 
 static const struct amb670yf01_cmd amb670yf01_on_cmds[] = {
@@ -100,6 +103,8 @@ static const struct amb670yf01_cmd amb670yf01_on_cmds[] = {
 	{ 0x15,   0,  2, { 0xb9, 0x00 } },
 	{ 0x39,   0,  3, { 0xf0, 0xa5, 0xa5 } },
 };
+#define AMB670YF01_ON_REFRESH_FIRST	20
+#define AMB670YF01_ON_REFRESH_END	29
 
 /* The rest of the power-on table, after the resolution. */
 static const struct amb670yf01_cmd amb670yf01_on_tail_cmds[] = {
@@ -212,6 +217,160 @@ static const struct amb670yf01_cmd amb670yf01_120hz_cmds[] = {
 	AMB670YF01_REFRESH_CMDS(0x02, 0x00, 0x10),
 };
 
+/*
+ * 60 Hz of the second version of the panel ("_o_" in the name the boot loader
+ * passes). It has its own way to drive this rate, the steps for the first
+ * version make it flicker.
+ */
+static const struct amb670yf01_cmd amb670yf01_60hz_o_cmds[] = {
+	{ 0x39,   0,  3, { 0xf0, 0x5a, 0x5a } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x22, 0xb9 } },
+	{ 0x39,   0,  3, { 0xb9, 0xa1, 0xb1 } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x3a, 0xb9 } },
+	{ 0x15,   0,  2, { 0xb9, 0x05 } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x26, 0xb9 } },
+	{ 0x39,   0,  3, { 0xb9, 0x00, 0x00 } },
+	{ 0x15,   0,  2, { 0xf7, 0x0f } },
+	{ 0x39,   0,  3, { 0xf0, 0xa5, 0xa5 } },
+	{ 0x39,   0,  3, { 0xf0, 0x5a, 0x5a } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x24, 0xb9 } },
+	{ 0x15,   0,  2, { 0xb9, 0x21 } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x38, 0xb9 } },
+	{ 0x15,   0,  2, { 0xb9, 0x05 } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x2a, 0xb9 } },
+	{ 0x39,   0,  3, { 0xb9, 0x00, 0x00 } },
+	{ 0x15,   0,  2, { 0xf7, 0x0f } },
+	{ 0x39,   0,  3, { 0xf0, 0xa5, 0xa5 } },
+	{ 0x39,   0,  3, { 0xf0, 0x5a, 0x5a } },
+	{ 0x39,   0,  3, { 0xfc, 0x5a, 0x5a } },
+	{ 0x15,   0,  2, { 0xb9, 0x02 } },
+	{ 0x15,   0,  2, { 0xfd, 0x4a } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x18, 0xf2 } },
+	{ 0x39,   0,  3, { 0xf2, 0x1b, 0x50 } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x74, 0xbd } },
+	{ 0x15,   0,  2, { 0xbd, 0x78 } },
+	{ 0x39,   0,  3, { 0xf2, 0x01, 0x00 } },
+	{ 0x15,   0,  2, { 0x60, 0x08 } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x10, 0xf6 } },
+	{ 0x15,   0,  2, { 0xf6, 0xaa } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x3f, 0xf6 } },
+	{ 0x15,   0,  2, { 0xf6, 0x1f } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x45, 0xf6 } },
+	{ 0x15,   0,  2, { 0xf6, 0x1f } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x6c, 0xbd } },
+	{ 0x15,   0,  2, { 0xbd, 0x80 } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x6f, 0xbd } },
+	{ 0x39,   0,  5, { 0xbd, 0x45, 0x65, 0x65, 0x65 } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x06, 0x60 } },
+	{ 0x39,   0,  5, { 0x60, 0x00, 0x00, 0x00, 0x00 } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x0a, 0x60 } },
+	{ 0x39,   0,  5, { 0x60, 0x00, 0x00, 0x00, 0x00 } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x0e, 0x60 } },
+	{ 0x39,   0,  5, { 0x60, 0xff, 0x00, 0x00, 0x00 } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x13, 0x60 } },
+	{ 0x39,   0,  5, { 0x60, 0xff, 0x00, 0x00, 0x00 } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x18, 0x60 } },
+	{ 0x39,   0,  3, { 0x60, 0x0c, 0x03 } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x04, 0x60 } },
+	{ 0x39,   0,  3, { 0x60, 0x00, 0x00 } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x02, 0x60 } },
+	{ 0x15,   0,  2, { 0x60, 0x1c } },
+	{ 0x39,   0,  3, { 0xbd, 0x21, 0x02 } },
+	{ 0x15,   0,  2, { 0xf7, 0x0f } },
+	{ 0x39,   0,  3, { 0xfc, 0xa5, 0xa5 } },
+	{ 0x39,   0,  3, { 0xf0, 0xa5, 0xa5 } },
+};
+
+/*
+ * The initial sequence turns the brightness compensation (OPEC) on, its steps
+ * depend on the panel revision. With the wrong steps the brightness jumps.
+ */
+/* qcom,mdss-dsi-opec-on-command */
+static const struct amb670yf01_cmd amb670yf01_opec_cmds[] = {
+	{ 0x39,   0,  3, { 0xf0, 0x5a, 0x5a } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x56, 0x1f } },
+	{ 0x39,   0, 17, { 0x1f, 0x01, 0x05, 0x01, 0x06, 0x03, 0x24, 0x06,
+			    0xc0, 0x06, 0xc1, 0x0d, 0xaf, 0x0d, 0xb0, 0x1b,
+			    0xb0 } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x6a, 0x1f } },
+	{ 0x39,   0, 29, { 0x1f, 0x01, 0x05, 0x03, 0x24, 0x04, 0x4c, 0x05,
+			    0x78, 0x06, 0xc0, 0x08, 0x34, 0x09, 0xc4, 0x0b,
+			    0x54, 0x0d, 0xaf, 0x0e, 0x10, 0x0e, 0xd8, 0x0f,
+			    0xa0, 0x10, 0x68, 0x11, 0x30 } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x52, 0x1f } },
+	{ 0x15,   0,  2, { 0x1f, 0x02 } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x54, 0x1f } },
+	{ 0x15,   0,  2, { 0x1f, 0x00 } },
+	{ 0x39,   0,  3, { 0xf0, 0xa5, 0xa5 } },
+};
+
+/* qcom,mdss-dsi-opec-on-id7-command */
+static const struct amb670yf01_cmd amb670yf01_opec_id7_cmds[] = {
+	{ 0x39,   0,  3, { 0xf0, 0x5a, 0x5a } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x56, 0x1f } },
+	{ 0x39,   0, 17, { 0x1f, 0x01, 0x17, 0x01, 0x18, 0x06, 0x88, 0x06,
+			    0x89, 0x0a, 0xe2, 0x0a, 0xe3, 0x11, 0xf5, 0x1b,
+			    0xc0 } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x6a, 0x1f } },
+	{ 0x39,   0, 29, { 0x1f, 0x01, 0x17, 0x03, 0x44, 0x04, 0x5a, 0x05,
+			    0x71, 0x06, 0x88, 0x07, 0x9e, 0x08, 0xb5, 0x09,
+			    0xcb, 0x0a, 0xe2, 0x0b, 0xf9, 0x0d, 0x0f, 0x0e,
+			    0x26, 0x0f, 0x3c, 0x10, 0x53 } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x52, 0x1f } },
+	{ 0x15,   0,  2, { 0x1f, 0x02 } },
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x54, 0x1f } },
+	{ 0x15,   0,  2, { 0x1f, 0x00 } },
+	{ 0x39,   0,  3, { 0xf0, 0xa5, 0xa5 } },
+};
+
+/* qcom,mdss-dsi-loading-effect-off-command */
+static const struct amb670yf01_cmd amb670yf01_loading_off_cmds[] = {
+	{ 0x39,   0,  3, { 0xf0, 0x5a, 0x5a } },
+	{ 0x39,   0,  4, { 0xb0, 0x02, 0xb6, 0x1d } },
+	{ 0x15,   0,  2, { 0x1d, 0x05 } },
+	{ 0x39,   0,  4, { 0xb0, 0x01, 0xa5, 0x1f } },
+	{ 0x39,   0,  9, { 0x1f, 0xe2, 0x00, 0x00, 0x00, 0x92, 0x2c, 0x6a,
+			    0x80 } },
+	{ 0x39,   0,  4, { 0xb0, 0x01, 0xad, 0x1f } },
+	{ 0x39,   0,  7, { 0x1f, 0x61, 0x1a, 0x64, 0x1d, 0xff, 0x9f } },
+	{ 0x39,   0,  4, { 0xb0, 0x01, 0xb5, 0x1f } },
+	{ 0x39,   0,  4, { 0x1f, 0x49, 0x00, 0x10 } },
+	{ 0x39,   0,  4, { 0xb0, 0x01, 0xba, 0x1f } },
+	{ 0x39,   0,  6, { 0x1f, 0x05, 0xff, 0x10, 0x00, 0x00 } },
+	{ 0x39,   0,  4, { 0xb0, 0x01, 0xc1, 0x1f } },
+	{ 0x39,   0,  5, { 0x1f, 0x00, 0x00, 0x00, 0x00 } },
+	{ 0x39,   0,  4, { 0xb0, 0x01, 0xc5, 0x1f } },
+	{ 0x39,   0,  5, { 0x1f, 0x03, 0xff, 0x21, 0x3c } },
+	{ 0x39,   0,  3, { 0xf0, 0xa5, 0xa5 } },
+};
+
+/* qcom,mdss-dsi-loading-effect-off-id6-command */
+static const struct amb670yf01_cmd amb670yf01_loading_off_id6_cmds[] = {
+	{ 0x39,   0,  3, { 0xf0, 0x5a, 0x5a } },
+	{ 0x39,   0,  4, { 0xb0, 0x02, 0xb6, 0x1d } },
+	{ 0x15,   0,  2, { 0x1d, 0x05 } },
+	{ 0x39,   0,  4, { 0xb0, 0x02, 0xbe, 0x1d } },
+	{ 0x15,   0,  2, { 0x1d, 0x40 } },
+	{ 0x39,   0,  4, { 0xb0, 0x02, 0xc7, 0x1d } },
+	{ 0x39,   0,  8, { 0x1d, 0x0b, 0x2d, 0x2d, 0x2d, 0x3c, 0x3c, 0x3c } },
+	{ 0x39,   0,  4, { 0xb0, 0x02, 0xd0, 0x1d } },
+	{ 0x39,   0,  5, { 0x1d, 0x47, 0x4b, 0x4b, 0x4b } },
+	{ 0x39,   0,  4, { 0xb0, 0x01, 0xa5, 0x1f } },
+	{ 0x39,   0,  9, { 0x1f, 0xe2, 0x00, 0x00, 0x00, 0x92, 0x2c, 0x6a,
+			    0x80 } },
+	{ 0x39,   0,  4, { 0xb0, 0x01, 0xad, 0x1f } },
+	{ 0x39,   0,  7, { 0x1f, 0x71, 0x27, 0x4e, 0x0b, 0xff, 0x9f } },
+	{ 0x39,   0,  4, { 0xb0, 0x01, 0xb5, 0x1f } },
+	{ 0x39,   0,  4, { 0x1f, 0x49, 0x00, 0x10 } },
+	{ 0x39,   0,  4, { 0xb0, 0x01, 0xba, 0x1f } },
+	{ 0x39,   0,  6, { 0x1f, 0x05, 0xff, 0x10, 0x00, 0x00 } },
+	{ 0x39,   0,  4, { 0xb0, 0x01, 0xc1, 0x1f } },
+	{ 0x39,   0,  5, { 0x1f, 0x00, 0x00, 0x00, 0x00 } },
+	{ 0x39,   0,  4, { 0xb0, 0x01, 0xc5, 0x1f } },
+	{ 0x39,   0,  5, { 0x1f, 0x03, 0xff, 0x21, 0x3c } },
+	{ 0x39,   0,  3, { 0xf0, 0xa5, 0xa5 } },
+};
+
 /* qcom,mdss-dsi-hbm-on-command */
 static const struct amb670yf01_cmd amb670yf01_fod_on_cmds[] = {
 	{ 0x15,   0,  2, { 0x53, 0xe0 } },
@@ -306,6 +465,8 @@ struct amb670yf01 {
 	bool in_aod;
 	bool refresh_120hz;
 	bool wqhd;
+	/* second version of the panel */
+	bool version_o;
 	/* panel revision, negative if unknown */
 	int id2;
 };
@@ -446,8 +607,12 @@ static int amb670yf01_send_table(struct mipi_dsi_device *dsi,
 static int amb670yf01_send_live(struct mipi_dsi_device *dsi,
 				const struct amb670yf01_cmd *cmds, int count)
 {
-	struct mipi_dsi_msg msgs[40];
+	struct mipi_dsi_msg *msgs __free(kfree) =
+		kmalloc_array(count, sizeof(*msgs), GFP_KERNEL);
 	int i, n = 0, ret;
+
+	if (!msgs)
+		return -ENOMEM;
 
 	for (i = 0; i < count; i++) {
 		msgs[n++] = (struct mipi_dsi_msg) {
@@ -457,7 +622,7 @@ static int amb670yf01_send_live(struct mipi_dsi_device *dsi,
 			.tx_buf = cmds[i].data,
 			.tx_len = cmds[i].len,
 		};
-		if (i != count - 1 && !cmds[i].wait_ms && n < ARRAY_SIZE(msgs))
+		if (i != count - 1 && !cmds[i].wait_ms)
 			continue;
 
 		ret = msm_dsi_martini_transfer_lp_group(dsi->host, msgs, n);
@@ -491,6 +656,8 @@ static int amb670yf01_send_live(struct mipi_dsi_device *dsi,
 
 static int amb670yf01_apply_refresh(struct amb670yf01 *ctx)
 {
+	if (!ctx->refresh_120hz && ctx->version_o)
+		return amb670yf01_live(ctx, amb670yf01_60hz_o_cmds);
 	return ctx->refresh_120hz ? amb670yf01_live(ctx, amb670yf01_120hz_cmds) :
 				    amb670yf01_live(ctx, amb670yf01_60hz_cmds);
 }
@@ -528,8 +695,14 @@ static int amb670yf01_init_panel(struct amb670yf01 *ctx)
 	if (ret)
 		return ret;
 
+	/* The second version does not get the refresh rate part at the start. */
 	ret = amb670yf01_send_table(dsi, amb670yf01_on_cmds,
+				    ctx->version_o ? AMB670YF01_ON_REFRESH_FIRST :
 				    ARRAY_SIZE(amb670yf01_on_cmds));
+	if (!ret && ctx->version_o)
+		ret = amb670yf01_send_table(dsi, &amb670yf01_on_cmds[AMB670YF01_ON_REFRESH_END],
+					    ARRAY_SIZE(amb670yf01_on_cmds) -
+					    AMB670YF01_ON_REFRESH_END);
 	if (ret)
 		return ret;
 
@@ -549,7 +722,9 @@ static int amb670yf01_init_panel(struct amb670yf01 *ctx)
 
 	/* The initial sequence selects 60 Hz. */
 	if (!READ_ONCE(ctx->refresh_120hz))
-		return 0;
+		return ctx->version_o ?
+			amb670yf01_send_table(dsi, amb670yf01_60hz_o_cmds,
+					      ARRAY_SIZE(amb670yf01_60hz_o_cmds)) : 0;
 	return amb670yf01_send_table(dsi, amb670yf01_120hz_cmds,
 				     ARRAY_SIZE(amb670yf01_120hz_cmds));
 }
@@ -759,6 +934,35 @@ static int amb670yf01_write_brightness(struct amb670yf01 *ctx, u16 level)
 	return 0;
 }
 
+/* What the vendor kernel sends for each panel revision after the init sequence. */
+static int amb670yf01_apply_revision(struct amb670yf01 *ctx)
+{
+	int ret = 0;
+
+	if (ctx->id2 == -1) {
+		u8 id2;
+
+		/* Try once, a panel that does not answer never will. */
+		ctx->id2 = -2;
+		if (mipi_dsi_dcs_read(ctx->dsi, AMB670YF01_DCS_READ_ID2, &id2, 1) == 1)
+			ctx->id2 = id2;
+		dev_info(&ctx->dsi->dev, "panel revision %d\n", ctx->id2);
+	}
+	if (ctx->id2 < 0)
+		return 0;
+
+	if (ctx->id2 == 0x07 || ctx->id2 == 0x08)
+		ret = amb670yf01_live(ctx, amb670yf01_opec_id7_cmds);
+	else if (ctx->id2 >= 0x09 && ctx->id2 != 0x15)
+		ret = amb670yf01_live(ctx, amb670yf01_opec_cmds);
+	if (ret)
+		return ret;
+
+	if (ctx->id2 <= 0x06 || ctx->id2 == 0x15)
+		return amb670yf01_live(ctx, amb670yf01_loading_off_id6_cmds);
+	return amb670yf01_live(ctx, amb670yf01_loading_off_cmds);
+}
+
 static int amb670yf01_bl_update_status(struct backlight_device *bl)
 {
 	struct mipi_dsi_device *dsi = bl_get_data(bl);
@@ -780,20 +984,13 @@ static int amb670yf01_bl_update_status(struct backlight_device *bl)
 
 	/* The vendor kernel turns the panel on after the first brightness. */
 	if (!ctx->display_on) {
+		if (amb670yf01_apply_revision(ctx))
+			dev_warn(&dsi->dev, "no brightness compensation\n");
 		ret = mipi_dsi_dcs_set_display_on(dsi);
 		if (ret)
 			goto out;
 		ctx->display_on = true;
 		martini_lcd_power_status(2);
-		if (ctx->id2 == -1) {
-			u8 id2;
-
-			/* Try once, a panel that does not answer never will. */
-			ctx->id2 = -2;
-			if (mipi_dsi_dcs_read(dsi, AMB670YF01_DCS_READ_ID2, &id2, 1) == 1)
-				ctx->id2 = id2;
-			dev_info(&dsi->dev, "panel revision %d\n", ctx->id2);
-		}
 		dev_info(&dsi->dev, "display on, brightness %u\n", level);
 	}
 out:
@@ -1015,6 +1212,8 @@ static int amb670yf01_probe(struct mipi_dsi_device *dsi)
 	ctx->dsi = dsi;
 	ctx->refresh_120hz = true;
 	ctx->id2 = -1;
+	ctx->version_o = strstr(saved_command_line, "amb670yf01_o_dsc_cmd");
+	dev_info(dev, "panel version %s\n", ctx->version_o ? "2 (_o_)" : "1");
 	spin_lock_init(&ctx->pulse_lock);
 	mutex_init(&ctx->lock);
 	mipi_dsi_set_drvdata(dsi, ctx);

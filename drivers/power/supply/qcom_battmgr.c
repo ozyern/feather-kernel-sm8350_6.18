@@ -386,6 +386,9 @@ struct qcom_battmgr {
 	struct power_supply *gauge_psy;
 	struct delayed_work limit_work;
 	int set_fcc;
+	/* userspace stopped charging, e.g. at its charging limit */
+	bool charge_stopped;
+	bool set_stopped;
 	int set_vcell;
 	int set_icl;
 	unsigned int thermal_level;
@@ -431,11 +434,28 @@ static int martini_battmgr_update_gauge(struct qcom_battmgr *battmgr)
 		.hdr.opcode = cpu_to_le32(MARTINI_OEM_READ_BUFFER),
 		.data_size = cpu_to_le32(sizeof(battmgr->martini_gauge)),
 	};
+	int ret;
 
 	lockdep_assert_held(&battmgr->lock);
-	/* This firmware never answers the request, do not wait for it. */
-	if (battmgr->ext_gauge)
-		return -ENODATA;
+	/* This firmware never answers the request, ask the gauge itself. */
+	if (battmgr->ext_gauge) {
+		union power_supply_propval fcc, cycles;
+
+		if (!battmgr->gauge_psy)
+			return -ENODATA;
+		ret = power_supply_get_property(battmgr->gauge_psy,
+						POWER_SUPPLY_PROP_CHARGE_FULL, &fcc);
+		if (!ret)
+			ret = power_supply_get_property(battmgr->gauge_psy,
+							POWER_SUPPLY_PROP_CYCLE_COUNT,
+							&cycles);
+		if (ret)
+			return ret;
+		battmgr->martini_gauge[6] = fcc.intval / 1000 / MARTINI_BATTERY_CELLS;
+		battmgr->martini_gauge[7] = cycles.intval;
+		battmgr->martini_gauge[8] = 0;
+		return 0;
+	}
 	if (battmgr->martini_gauge_valid &&
 	    time_before(jiffies, battmgr->martini_gauge_updated + 5 * HZ))
 		return 0;
@@ -2247,10 +2267,13 @@ static int oplus_battmgr_update_limits(struct qcom_battmgr *battmgr)
 	if (!battmgr->usb.online) {
 		battmgr->set_fcc = -1;
 		battmgr->set_icl = -1;
+		/* As in the stock kernel, a stop ends when the cable goes away. */
+		battmgr->charge_stopped = false;
 		return 0;
 	}
 
-	if (fcc != battmgr->set_fcc || vcell != battmgr->set_vcell) {
+	if (fcc != battmgr->set_fcc || vcell != battmgr->set_vcell ||
+	    battmgr->charge_stopped != battmgr->set_stopped) {
 		if (fcc) {
 			ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_SET,
 							    BATT_VOLT_MAX,
@@ -2260,7 +2283,8 @@ static int oplus_battmgr_update_limits(struct qcom_battmgr *battmgr)
 								   BATT_CHG_CTRL_LIM, fcc * 1000);
 		}
 		ret = ret ?: qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_SET,
-							   OPLUS_BATT_CHG_EN, !!fcc);
+							   OPLUS_BATT_CHG_EN,
+							   fcc && !battmgr->charge_stopped);
 		/* The input stays on without charging, it still runs the phone. */
 		ret = ret ?: qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
 							   OPLUS_USB_CHG_EN, 1);
@@ -2268,8 +2292,10 @@ static int oplus_battmgr_update_limits(struct qcom_battmgr *battmgr)
 			return ret;
 		battmgr->set_fcc = fcc;
 		battmgr->set_vcell = vcell;
-		dev_info(battmgr->dev, "charging limits: %d mA, %d mV per cell at %d\n",
-			 fcc, vcell, temp.intval);
+		battmgr->set_stopped = battmgr->charge_stopped;
+		dev_info(battmgr->dev, "charging limits: %d mA, %d mV per cell at %d%s\n",
+			 fcc, vcell, temp.intval,
+			 battmgr->charge_stopped ? ", stopped by userspace" : "");
 	}
 
 	ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET,
@@ -2304,6 +2330,50 @@ static void oplus_battmgr_limit_worker(struct work_struct *work)
 		dev_warn_ratelimited(battmgr->dev, "charging limits: %d\n", ret);
 	queue_delayed_work(system_freezable_power_efficient_wq, &battmgr->limit_work,
 			   10 * HZ);
+}
+
+/*
+ * The charging limit of ColorOS writes 0 here to stop charging the battery. The
+ * input stays on and runs the phone. Temperature limits apply in either state.
+ */
+static ssize_t mmi_charging_enable_show(struct device *dev,
+					struct device_attribute *attr, char *buf)
+{
+	struct qcom_battmgr *battmgr = power_supply_get_drvdata(dev_get_drvdata(dev));
+
+	return sysfs_emit(buf, "%d\n", !READ_ONCE(battmgr->charge_stopped));
+}
+
+static ssize_t mmi_charging_enable_store(struct device *dev,
+					 struct device_attribute *attr,
+					 const char *buf, size_t count)
+{
+	struct qcom_battmgr *battmgr = power_supply_get_drvdata(dev_get_drvdata(dev));
+	bool enable;
+	int ret;
+
+	ret = kstrtobool(buf, &enable);
+	if (ret)
+		return ret;
+	if (!READ_ONCE(battmgr->service_up))
+		return -EAGAIN;
+
+	mutex_lock(&battmgr->lock);
+	battmgr->charge_stopped = !enable;
+	mutex_unlock(&battmgr->lock);
+
+	ret = oplus_battmgr_update_limits(battmgr);
+	return ret ?: count;
+}
+static DEVICE_ATTR_RW(mmi_charging_enable);
+
+static umode_t martini_battery_attr_visible(struct kobject *kobj, struct attribute *attr, int n)
+{
+	/* Only the OPLUS charge limits are controlled from here. */
+	if (attr == &dev_attr_mmi_charging_enable.attr &&
+	    !of_machine_is_compatible("oplus,sm8350"))
+		return 0;
+	return attr->mode;
 }
 
 static void martini_battmgr_snapshot_worker(struct work_struct *work)
@@ -2680,11 +2750,13 @@ static struct attribute *martini_battery_attrs[] = {
 	&martini_fcc_attr.attr,
 	&martini_design_attr.attr,
 	&martini_charge_now_attr.attr,
+	&dev_attr_mmi_charging_enable.attr,
 	NULL,
 };
 
 static const struct attribute_group martini_battery_group = {
 	.attrs = martini_battery_attrs,
+	.is_visible = martini_battery_attr_visible,
 };
 
 static const struct attribute_group *martini_battery_groups[] = {

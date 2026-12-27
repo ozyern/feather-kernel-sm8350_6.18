@@ -96,6 +96,9 @@ struct dwc3_qcom {
 	bool			vbus_check;
 	bool			vbus_lost;
 	unsigned int		vbus_retries;
+	unsigned int		vbus_offline;
+	unsigned int		link_retries;
+	unsigned long		link_next;
 
 	enum usb_dr_mode	mode;
 	bool			is_suspended;
@@ -188,6 +191,37 @@ static bool dwc3_qcom_host_alive(struct dwc3 *dwc)
  * still talking, and look again by ourselves instead of relying on events.
  */
 #define DWC3_QCOM_CABLE_RETRIES	20
+/* Offline for this many checks in a row means the cable is really gone. */
+#define DWC3_QCOM_OFFLINE_CHECKS	4
+#define DWC3_QCOM_LINK_RETRIES	3
+
+/*
+ * The charger uses D+ and D- to find out what it is connected to. Afterwards
+ * the PHY no longer reaches the host until it is reset, so do what the stock
+ * kernel does for every new cable and start it over.
+ */
+static void dwc3_qcom_new_cable(struct dwc3_qcom *qcom, struct dwc3 *dwc, bool gadget)
+{
+	struct phy *phy = dwc->usb2_generic_phy[0];
+	int ret;
+
+	if (gadget)
+		usb_gadget_disconnect(dwc->gadget);
+
+	phy_power_off(phy);
+	phy_exit(phy);
+	ret = phy_init(phy);
+	if (!ret)
+		ret = phy_power_on(phy);
+	if (ret)
+		dev_err(qcom->dev, "cannot restart the USB2 PHY: %d\n", ret);
+	else
+		phy_set_mode(phy, PHY_MODE_USB_DEVICE);
+
+	dwc3_qcom_vbus_override_enable(qcom, true);
+	if (gadget && !ret)
+		usb_gadget_connect(dwc->gadget);
+}
 
 static void dwc3_qcom_psy_work(struct work_struct *work)
 {
@@ -230,26 +264,43 @@ static void dwc3_qcom_psy_work(struct work_struct *work)
 
 	if (val.intval) {
 		qcom->vbus_seen = true;
-		qcom->vbus_check = false;
 		WRITE_ONCE(dwc->gadget_cable, true);
 		delay = 10 * HZ;
-		if (qcom->vbus_lost) {
-			qcom->vbus_lost = false;
-			/* Start over, the controller hangs after the bus reset otherwise. */
-			if (gadget)
-				usb_gadget_disconnect(dwc->gadget);
-			dwc3_qcom_vbus_override_enable(qcom, true);
-			if (gadget)
-				usb_gadget_connect(dwc->gadget);
-			dev_info(qcom->dev, "USB cable connected\n");
+		if (qcom->vbus_lost || qcom->vbus_check) {
+			/* Give the charger time to finish its detection. */
+			qcom->link_retries = DWC3_QCOM_LINK_RETRIES;
+			delay = 2 * HZ;
+			qcom->link_next = jiffies + delay;
+		} else if (qcom->link_retries && time_before(jiffies, qcom->link_next)) {
+			/* A charger event came first, the host needs more time. */
+			delay = qcom->link_next - jiffies + 1;
+		} else if (qcom->link_retries) {
+			if (!gadget) {
+				/* No USB function is active, only allow the next one. */
+				qcom->link_retries = 0;
+				dwc3_qcom_vbus_override_enable(qcom, true);
+			} else if (dwc->gadget->state == USB_STATE_CONFIGURED) {
+				qcom->link_retries = 0;
+			} else {
+				qcom->link_retries--;
+				dwc3_qcom_new_cable(qcom, dwc, gadget);
+				dev_info(qcom->dev, "USB cable connected\n");
+				delay = 4 * HZ;
+				qcom->link_next = jiffies + delay;
+			}
 		}
+		qcom->vbus_lost = false;
+		qcom->vbus_check = false;
+		qcom->vbus_offline = 0;
 	} else if (qcom->vbus_lost) {
 		if (qcom->vbus_retries) {
 			qcom->vbus_retries--;
 			delay = 3 * HZ;
 		}
 	} else if (qcom->vbus_seen) {
-		if (!qcom->vbus_check || dwc3_qcom_host_alive(dwc)) {
+		/* The frame counter can keep running without a cable. */
+		if (!qcom->vbus_check || (dwc3_qcom_host_alive(dwc) &&
+		    ++qcom->vbus_offline < DWC3_QCOM_OFFLINE_CHECKS)) {
 			qcom->vbus_check = true;
 			delay = HZ;
 			goto again;

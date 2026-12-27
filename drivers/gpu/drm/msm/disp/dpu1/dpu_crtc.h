@@ -183,6 +183,10 @@ struct dpu_crtc {
 	struct dpu_core_perf_params cur_perf;
 
 	struct dpu_crtc_smmu_state_data smmu_state;
+
+	/* what the hardware has, see the fod members of the state */
+	bool fod_hbm_on;
+	u32 fod_dim_stage;
 };
 
 #define to_dpu_crtc(x) container_of(x, struct dpu_crtc, base)
@@ -225,6 +229,16 @@ struct dpu_crtc_state {
 
 	enum dpu_crtc_crc_source crc_source;
 	int crc_frame_skip_count;
+
+	/*
+	 * Fingerprint below the display: light at full brightness, a black layer
+	 * at this stage (0 for none) that hides it, and the spot itself.
+	 */
+	bool fod_hbm;
+	bool fod_spot;
+	bool fod_hide_spot;
+	u8 fod_dim_alpha;
+	u32 fod_dim_stage;
 };
 
 #define to_dpu_crtc_state(x) \

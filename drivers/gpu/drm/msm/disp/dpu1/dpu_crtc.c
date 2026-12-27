@@ -324,7 +324,7 @@ static bool dpu_crtc_get_scanout_position(struct drm_crtc *crtc,
 }
 
 static void _dpu_crtc_setup_blend_cfg(struct dpu_crtc_mixer *mixer,
-				      struct dpu_plane_state *pstate,
+				      struct dpu_plane_state *pstate, u32 stage,
 				      const struct msm_format *format,
 				      const struct dpu_mdss_version *mdss_ver)
 {
@@ -371,7 +371,7 @@ static void _dpu_crtc_setup_blend_cfg(struct dpu_crtc_mixer *mixer,
 		}
 	}
 
-	lm->ops.setup_blend_config(lm, pstate->stage,
+	lm->ops.setup_blend_config(lm, stage,
 				fg_alpha, bg_alpha, blend_op);
 
 	DRM_DEBUG_ATOMIC("format:%p4cc, alpha_en:%u blend_op:0x%x\n",
@@ -453,7 +453,7 @@ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 	struct dpu_plane_state *pstate = NULL;
 	const struct msm_format *format;
 	struct dpu_hw_ctl *ctl = mixer->lm_ctl;
-	u32 lm_idx;
+	u32 lm_idx, stage;
 	bool bg_alpha_enable = false;
 	DECLARE_BITMAP(active_fetch, SSPP_MAX);
 	DECLARE_BITMAP(active_pipes, SSPP_MAX);
@@ -469,18 +469,25 @@ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 			continue;
 
 		pstate = to_dpu_plane_state(state);
+		if (cstate->fod_hide_spot &&
+		    pstate->martini_cust == MARTINI_LAYER_FP_PRESSED)
+			continue;
+		stage = pstate->stage;
+		/* Make room for the black layer. */
+		if (cstate->fod_dim_stage && stage >= cstate->fod_dim_stage)
+			stage++;
 		fb = state->fb;
 
 		format = msm_framebuffer_format(pstate->base.fb);
 
-		if (pstate->stage == DPU_STAGE_BASE && format->alpha_enable)
+		if (stage == DPU_STAGE_BASE && format->alpha_enable)
 			bg_alpha_enable = true;
 
 		set_bit(pstate->pipe.sspp->idx, active_fetch);
 		set_bit(pstate->pipe.sspp->idx, active_pipes);
 		_dpu_crtc_blend_setup_pipe(crtc, plane,
 					   mixer, cstate->num_mixers,
-					   pstate->stage,
+					   stage,
 					   format, fb ? fb->modifier : 0,
 					   &pstate->pipe, 0, stage_cfg);
 
@@ -489,23 +496,33 @@ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 			set_bit(pstate->r_pipe.sspp->idx, active_pipes);
 			_dpu_crtc_blend_setup_pipe(crtc, plane,
 						   mixer, cstate->num_mixers,
-						   pstate->stage,
+						   stage,
 						   format, fb ? fb->modifier : 0,
 						   &pstate->r_pipe, 1, stage_cfg);
 		}
 
 		/* blend config update */
 		for (lm_idx = 0; lm_idx < cstate->num_mixers; lm_idx++) {
-			_dpu_crtc_setup_blend_cfg(mixer + lm_idx, pstate, format,
+			_dpu_crtc_setup_blend_cfg(mixer + lm_idx, pstate, stage, format,
 						  ctl->mdss_ver);
 
 			if (bg_alpha_enable && !format->alpha_enable)
 				mixer[lm_idx].mixer_op_mode = 0;
 			else
 				mixer[lm_idx].mixer_op_mode |=
-						1 << pstate->stage;
+						1 << stage;
 		}
 	}
+
+	for (lm_idx = 0; cstate->fod_dim_stage && lm_idx < cstate->num_mixers; lm_idx++) {
+		const struct drm_rect *roi = &cstate->lm_bounds[lm_idx];
+		struct dpu_hw_mixer *lm = mixer[lm_idx].hw_lm;
+
+		lm->ops.setup_dim_layer(lm, cstate->fod_dim_stage, drm_rect_width(roi),
+					drm_rect_height(roi), cstate->fod_dim_alpha);
+		mixer[lm_idx].mixer_op_mode |= 1 << cstate->fod_dim_stage;
+	}
+	dpu_crtc->fod_dim_stage = cstate->fod_dim_stage;
 
 	if (ctl->ops.set_active_fetch_pipes)
 		ctl->ops.set_active_fetch_pipes(ctl, active_fetch);
@@ -545,6 +562,10 @@ static void _dpu_crtc_blend_setup(struct drm_crtc *crtc)
 
 		if (mixer[i].hw_lm->ops.clear_all_blendstages)
 			mixer[i].hw_lm->ops.clear_all_blendstages(mixer[i].hw_lm);
+
+		if (dpu_crtc->fod_dim_stage)
+			mixer[i].hw_lm->ops.clear_dim_layer(mixer[i].hw_lm,
+							    dpu_crtc->fod_dim_stage);
 	}
 
 	/* initialize stage cfg */
@@ -891,8 +912,11 @@ static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)
 		if (!dspp || !dspp->ops.setup_pcc)
 			continue;
 
-		if (drm_crtc_index(crtc) < MARTINI_MAX_CRTCS &&
-		    g_martini_pcc_valid[drm_crtc_index(crtc)]) {
+		if (cstate->fod_hbm) {
+			/* The sensor needs the true colour of the spot. */
+			dspp->ops.setup_pcc(dspp, NULL);
+		} else if (drm_crtc_index(crtc) < MARTINI_MAX_CRTCS &&
+			   g_martini_pcc_valid[drm_crtc_index(crtc)]) {
 			dspp->ops.setup_pcc(dspp, &g_martini_pcc_cfg[drm_crtc_index(crtc)]);
 		} else if (!state->ctm) {
 			dspp->ops.setup_pcc(dspp, NULL);
@@ -957,7 +981,6 @@ static void dpu_crtc_atomic_flush(struct drm_crtc *crtc,
 	struct msm_drm_private *priv;
 	unsigned long flags;
 	struct dpu_crtc_state *cstate;
-	bool fp_spot = false;
 
 	if (!crtc->state->enable) {
 		DRM_DEBUG_ATOMIC("crtc%d -> enable %d, skip atomic_flush\n",
@@ -1003,11 +1026,7 @@ static void dpu_crtc_atomic_flush(struct drm_crtc *crtc,
 		if (dpu_crtc->smmu_state.transition_error)
 			dpu_plane_set_error(plane, true);
 		dpu_plane_flush(plane);
-		if (to_dpu_plane_state(plane->state)->martini_cust == MARTINI_LAYER_FP_PRESSED)
-			fp_spot = true;
 	}
-	if (!drm_crtc_index(crtc))
-		goodix_fp_spot_shown(fp_spot);
 
 	/* Kickoff will be scheduled by outer layer */
 }
@@ -1210,6 +1229,9 @@ static void dpu_crtc_atomic_print_state(struct drm_printer *p,
 		if (cstate->mixers[i].hw_dspp)
 			drm_printf(p, "\tdspp[%d]=%d\n", i, cstate->mixers[i].hw_dspp->idx - DSPP_0);
 	}
+	drm_printf(p, "\tfod: hbm=%d dim_stage=%u alpha=%u spot=%d hide_spot=%d\n",
+		   cstate->fod_hbm, cstate->fod_dim_stage, cstate->fod_dim_alpha,
+		   cstate->fod_spot, cstate->fod_hide_spot);
 }
 
 static void dpu_crtc_disable(struct drm_crtc *crtc,
@@ -1533,6 +1555,151 @@ int dpu_crtc_check_mode_changed(struct drm_crtc_state *old_crtc_state,
 	return 0;
 }
 
+/* The display with the fingerprint sensor. */
+static struct drm_crtc *dpu_fod_crtc;
+
+/*
+ * The panel lights the finger with its full brightness, which is far too bright
+ * for the rest of the picture. As in the vendor kernel, a black layer below the
+ * icon and the spot takes that back, and the spot stays out of the picture until
+ * the finger is down.
+ */
+static int dpu_crtc_check_fod(struct drm_crtc *crtc, struct drm_crtc_state *crtc_state)
+{
+	const struct dpu_caps *caps = _dpu_crtc_get_kms(crtc)->catalog->caps;
+	const struct dpu_crtc_state *old = to_dpu_crtc_state(crtc->state);
+	struct dpu_crtc_state *cstate = to_dpu_crtc_state(crtc_state);
+	const struct drm_plane_state *pstate;
+	u32 top = DPU_STAGE_BASE, fp_stage = 0;
+	bool spot = false, aod_layer = false, pressed;
+	struct oplus_fod_state fod;
+	struct drm_plane *plane;
+
+	cstate->fod_hbm = false;
+	cstate->fod_spot = false;
+	cstate->fod_hide_spot = false;
+	cstate->fod_dim_stage = 0;
+
+	if (crtc != dpu_fod_crtc)
+		return 0;
+
+	pressed = goodix_fp_pressed();
+	drm_atomic_crtc_state_for_each_plane_state(plane, pstate, crtc_state) {
+		const struct dpu_plane_state *dpu_pstate = to_dpu_plane_state(pstate);
+
+		if (!pstate->visible)
+			continue;
+		if (dpu_pstate->martini_cust == MARTINI_LAYER_AOD)
+			aod_layer = true;
+		if (dpu_pstate->martini_cust == MARTINI_LAYER_FP_PRESSED) {
+			if (!pressed) {
+				cstate->fod_hide_spot = true;
+				continue;
+			}
+			spot = true;
+		}
+		top = max_t(u32, top, dpu_pstate->stage);
+		if ((dpu_pstate->martini_cust == MARTINI_LAYER_FP_ICON ||
+		     dpu_pstate->martini_cust == MARTINI_LAYER_FP_PRESSED) &&
+		    (!fp_stage || dpu_pstate->stage < fp_stage))
+			fp_stage = dpu_pstate->stage;
+	}
+
+	if ((!spot && !goodix_fp_dimlayer()) || amb670yf01_get_fod_state(&fod)) {
+		/* Other panels light up on their own, without a black layer. */
+		cstate->fod_spot = spot;
+		goto out;
+	}
+	/* Nothing to light and nothing to hide before the finger is down. */
+	if (fod.aod && !spot)
+		goto out;
+
+	if (top + 1 >= caps->max_mixer_blendstages)
+		return -EINVAL;
+
+	/* The always-on picture must not flash up in full brightness. */
+	cstate->fod_dim_alpha = fod.aod || aod_layer ? 0xff : fod.alpha;
+	cstate->fod_dim_stage = fp_stage ?: top + 1;
+	cstate->fod_hbm = fod.lit || fod.aod;
+	cstate->fod_spot = spot;
+out:
+	if (cstate->fod_hbm != old->fod_hbm)
+		crtc_state->color_mgmt_changed = true;
+	return 0;
+}
+
+/* Called right before the frame goes out, the light has to change with it. */
+void dpu_crtc_fod_update_hbm(struct drm_atomic_state *state)
+{
+	struct drm_crtc *crtc = dpu_fod_crtc;
+	struct drm_crtc_state *crtc_state;
+	struct dpu_crtc *dpu_crtc;
+	bool on;
+
+	crtc_state = crtc ? drm_atomic_get_new_crtc_state(state, crtc) : NULL;
+	if (!crtc_state)
+		return;
+	dpu_crtc = to_dpu_crtc(crtc);
+	if (!crtc_state->active) {
+		/* The panel forgets it without power. */
+		dpu_crtc->fod_hbm_on = false;
+		return;
+	}
+
+	on = to_dpu_crtc_state(crtc_state)->fod_hbm;
+	/* On is repeated, the panel ignores it until it is up. */
+	if (!on && !dpu_crtc->fod_hbm_on)
+		return;
+	if (!amb670yf01_set_hbm(on))
+		dpu_crtc->fod_hbm_on = on;
+}
+
+void dpu_crtc_fod_frame_done(struct drm_atomic_state *state)
+{
+	struct drm_crtc_state *crtc_state;
+
+	crtc_state = dpu_fod_crtc ?
+		drm_atomic_get_new_crtc_state(state, dpu_fod_crtc) : NULL;
+	if (crtc_state)
+		goodix_fp_spot_shown(crtc_state->active &&
+				     to_dpu_crtc_state(crtc_state)->fod_spot);
+}
+
+int dpu_crtc_fod_refresh(void)
+{
+	struct drm_crtc *crtc = READ_ONCE(dpu_fod_crtc);
+	struct drm_modeset_acquire_ctx ctx;
+	struct drm_crtc_state *crtc_state;
+	struct drm_atomic_state *state;
+	struct oplus_fod_state fod;
+	int ret;
+
+	if (!crtc || amb670yf01_get_fod_state(&fod))
+		return -EOPNOTSUPP;
+
+	state = drm_atomic_state_alloc(crtc->dev);
+	if (!state)
+		return -ENOMEM;
+
+	drm_modeset_acquire_init(&ctx, 0);
+	state->acquire_ctx = &ctx;
+retry:
+	crtc_state = drm_atomic_get_crtc_state(state, crtc);
+	ret = PTR_ERR_OR_ZERO(crtc_state);
+	if (!ret && crtc_state->active)
+		ret = drm_atomic_commit(state);
+	if (ret == -EDEADLK) {
+		drm_atomic_state_clear(state);
+		ret = drm_modeset_backoff(&ctx);
+		if (!ret)
+			goto retry;
+	}
+	drm_atomic_state_put(state);
+	drm_modeset_drop_locks(&ctx);
+	drm_modeset_acquire_fini(&ctx);
+	return ret;
+}
+
 static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
 		struct drm_atomic_state *state)
 {
@@ -1594,6 +1761,10 @@ static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
 
 		dpu_pstate->needs_dirtyfb = needs_dirtyfb;
 	}
+
+	rc = dpu_crtc_check_fod(crtc, crtc_state);
+	if (rc)
+		return rc;
 
 	atomic_inc(&_dpu_crtc_get_kms(crtc)->bandwidth_ref);
 
@@ -1933,6 +2104,9 @@ struct drm_crtc *dpu_crtc_init(struct drm_device *dev, struct drm_plane *plane,
 			crtc->name, ret);
 		return ERR_PTR(ret);
 	}
+
+	if (!drm_crtc_index(crtc) && of_machine_is_compatible("oplus,sm8350"))
+		WRITE_ONCE(dpu_fod_crtc, crtc);
 
 	DRM_DEBUG_KMS("%s: successfully initialized crtc\n", dpu_crtc->name);
 	return crtc;

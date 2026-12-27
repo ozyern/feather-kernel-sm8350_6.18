@@ -144,6 +144,39 @@ static void dpu_hw_lm_setup_blend_config_combined_alpha(struct dpu_hw_mixer *ctx
 	DPU_REG_WRITE(c, LM_BLEND0_OP + stage_off, blend_op);
 }
 
+#define LM_BLEND0_OP_COLOR_FILL		BIT(16)
+
+static void dpu_hw_lm_setup_dim_layer(struct dpu_hw_mixer *ctx, u32 stage,
+				      u32 width, u32 height, u8 alpha)
+{
+	struct dpu_hw_blk_reg_map *c = &ctx->hw;
+	int stage_off = _stage_offset(ctx, stage);
+
+	if (WARN_ON(stage_off < 0))
+		return;
+
+	DPU_REG_WRITE(c, LM_FG_COLOR_FILL_COLOR_0 + stage_off, 0);
+	DPU_REG_WRITE(c, LM_FG_COLOR_FILL_COLOR_1 + stage_off, alpha << 20);
+	DPU_REG_WRITE(c, LM_FG_COLOR_FILL_SIZE + stage_off, height << 16 | width);
+	DPU_REG_WRITE(c, LM_FG_COLOR_FILL_XY + stage_off, 0);
+	DPU_REG_WRITE(c, LM_BLEND0_CONST_ALPHA + stage_off,
+		      alpha << 16 | (0xff - alpha));
+	DPU_REG_WRITE(c, LM_BLEND0_OP + stage_off, LM_BLEND0_OP_COLOR_FILL |
+		      DPU_BLEND_FG_ALPHA_FG_CONST | DPU_BLEND_BG_ALPHA_BG_CONST);
+}
+
+static void dpu_hw_lm_clear_dim_layer(struct dpu_hw_mixer *ctx, u32 stage)
+{
+	struct dpu_hw_blk_reg_map *c = &ctx->hw;
+	int stage_off = _stage_offset(ctx, stage);
+
+	if (WARN_ON(stage_off < 0))
+		return;
+
+	DPU_REG_WRITE(c, LM_BLEND0_OP + stage_off,
+		      DPU_REG_READ(c, LM_BLEND0_OP + stage_off) & ~LM_BLEND0_OP_COLOR_FILL);
+}
+
 static void
 dpu_hw_lm_setup_blend_config_combined_alpha_v12(struct dpu_hw_mixer *ctx,
 						u32 stage, u32 fg_alpha,
@@ -376,6 +409,10 @@ struct dpu_hw_mixer *dpu_hw_lm_init(struct drm_device *dev,
 		c->ops.setup_blend_config = dpu_hw_lm_setup_blend_config_combined_alpha;
 	else
 		c->ops.setup_blend_config = dpu_hw_lm_setup_blend_config;
+	if (mdss_ver->core_major_ver >= 4 && mdss_ver->core_major_ver < 12) {
+		c->ops.setup_dim_layer = dpu_hw_lm_setup_dim_layer;
+		c->ops.clear_dim_layer = dpu_hw_lm_clear_dim_layer;
+	}
 	if (mdss_ver->core_major_ver < 12) {
 		c->ops.setup_alpha_out = dpu_hw_lm_setup_color3;
 		c->ops.setup_border_color = dpu_hw_lm_setup_border_color;

@@ -13,6 +13,7 @@
  */
 
 #include <linux/backlight.h>
+#include <linux/fixp-arith.h>
 #include <linux/cleanup.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
@@ -386,6 +387,19 @@ static const struct amb670yf01_cmd amb670yf01_fod_on_cmds[] = {
 	{ 0x39,   0,  4, { 0xb0, 0x00, 0x0c, 0x63 } },
 	{ 0x15,   0,  2, { 0x63, 0x20 } },
 	{ 0x39,   0,  3, { 0xf0, 0xa5, 0xa5 } },
+};
+
+/* oplus,dsi-fod-brightness: how black to paint what is not the fingerprint. */
+static const struct {
+	u16 level;
+	u8 alpha;
+} amb670yf01_fod_alpha_lut[] = {
+	{ 0, 0xff }, { 2, 0xf2 }, { 4, 0xed }, { 6, 0xec }, { 8, 0xea },
+	{ 10, 0xe9 }, { 20, 0xe4 }, { 40, 0xdc }, { 60, 0xd4 }, { 90, 0xca },
+	{ 140, 0xc0 }, { 200, 0xb4 }, { 300, 0xa4 }, { 450, 0x93 },
+	{ 600, 0x81 }, { 750, 0x77 }, { 900, 0x69 }, { 1050, 0x60 },
+	{ 1200, 0x54 }, { 1400, 0x49 }, { 1600, 0x3c }, { 1800, 0x32 },
+	{ 2047, 0x24 },
 };
 
 /* qcom,mdss-dsi-hbm-off-command without its fixed brightness */
@@ -995,6 +1009,7 @@ static int amb670yf01_bl_update_status(struct backlight_device *bl)
 	}
 out:
 	mutex_unlock(&ctx->lock);
+	goodix_fp_brightness_changed();
 	return ret;
 }
 
@@ -1115,6 +1130,40 @@ out:
 	return ret;
 }
 EXPORT_SYMBOL_GPL(amb670yf01_set_hbm);
+
+/*
+ * The alpha of a black layer that makes the picture look the same with the
+ * fingerprint light on as it does now without it.
+ */
+int amb670yf01_get_fod_state(struct oplus_fod_state *fod)
+{
+	struct amb670yf01 *ctx = amb670yf01_get();
+	int i, level;
+
+	if (!ctx)
+		return -ENODEV;
+
+	level = backlight_get_brightness(ctx->panel.backlight);
+	fod->lit = level > 0;
+	fod->aod = READ_ONCE(ctx->in_aod);
+	put_device(&ctx->dsi->dev);
+
+	for (i = 0; i < ARRAY_SIZE(amb670yf01_fod_alpha_lut); i++)
+		if (amb670yf01_fod_alpha_lut[i].level >= level)
+			break;
+	if (i == ARRAY_SIZE(amb670yf01_fod_alpha_lut))
+		fod->alpha = amb670yf01_fod_alpha_lut[i - 1].alpha;
+	else if (!i)
+		fod->alpha = amb670yf01_fod_alpha_lut[0].alpha;
+	else
+		fod->alpha = fixp_linear_interpolate(amb670yf01_fod_alpha_lut[i - 1].level,
+						     amb670yf01_fod_alpha_lut[i - 1].alpha,
+						     amb670yf01_fod_alpha_lut[i].level,
+						     amb670yf01_fod_alpha_lut[i].alpha,
+						     level);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(amb670yf01_get_fod_state);
 
 int amb670yf01_set_power_status(int status)
 {

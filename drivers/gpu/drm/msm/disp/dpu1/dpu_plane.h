@@ -52,8 +52,11 @@ struct dpu_plane_state {
 	struct dpu_hw_fmt_layout layout;
 };
 
-/* The layer with the bright spot for the optical fingerprint sensor. */
+/* Layers of the optical fingerprint sensor: the icon and the bright spot. */
+#define MARTINI_LAYER_FP_ICON		1
 #define MARTINI_LAYER_FP_PRESSED	2
+/* The always-on picture. */
+#define MARTINI_LAYER_AOD		3
 
 #define to_dpu_plane_state(x) \
 	container_of(x, struct dpu_plane_state, base)

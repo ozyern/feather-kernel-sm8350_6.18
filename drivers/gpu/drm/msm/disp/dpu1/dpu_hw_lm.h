@@ -45,6 +45,13 @@ struct dpu_hw_lm_ops {
 		uint32_t fg_alpha, uint32_t bg_alpha, uint32_t blend_op);
 
 	/*
+	 * Fill a stage with black of the given alpha, or stop filling it
+	 */
+	void (*setup_dim_layer)(struct dpu_hw_mixer *ctx, u32 stage,
+				u32 width, u32 height, u8 alpha);
+	void (*clear_dim_layer)(struct dpu_hw_mixer *ctx, u32 stage);
+
+	/*
 	 * Alpha color component selection from either fg or bg
 	 */
 	void (*setup_alpha_out)(struct dpu_hw_mixer *ctx, uint32_t mixer_op);

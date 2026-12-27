@@ -154,6 +154,8 @@ static bool g_fod_hbm_active;
 /* The composer has marked the layer with the bright spot at least once. */
 static bool g_spot_supported;
 static bool g_spot_shown;
+/* Finger, brightness or dimlayer_hbm changed, the picture has to follow. */
+static bool g_fod_changed;
 
 /* Frames until the light of the panel and the spot are really visible. */
 #define GF_UI_READY_DELAY_MS		34
@@ -168,35 +170,71 @@ static void gf_ui_ready_work(struct work_struct *work)
 
 static DECLARE_DELAYED_WORK(g_ui_ready_work, gf_ui_ready_work);
 
+/* Panels that the display driver does not light up together with the picture. */
+static void gf_fod_set_hbm(bool on)
+{
+	if (on != g_fod_hbm_active && !oplus_panel_set_hbm(on))
+		WRITE_ONCE(g_fod_hbm_active, on);
+}
+
 static void gf_fod_hbm_work(struct work_struct *work)
 {
 	struct gf_dev *gf_dev = READ_ONCE(g_gf);
-	bool enabled, spot = READ_ONCE(g_spot_shown);
-	static bool last_spot;
-	int ret;
+	bool spot = READ_ONCE(g_spot_shown);
+	static bool last_spot, last_pressed, by_display;
+	bool pressed;
 
 	if (!gf_dev)
 		return;
-	enabled = spot || (READ_ONCE(gf_dev->last_touch_mode) && READ_ONCE(g_dimlayer_hbm));
-	if (enabled != g_fod_hbm_active) {
-		ret = oplus_panel_set_hbm(enabled);
-		if (ret)
-			return;
-		WRITE_ONCE(g_fod_hbm_active, enabled);
-		if (!enabled)
-			cancel_delayed_work(&g_ui_ready_work);
-		else if (!spot && !READ_ONCE(g_spot_supported))
-			mod_delayed_work(system_highpri_wq, &g_ui_ready_work,
-					 msecs_to_jiffies(GF_UI_READY_FALLBACK_MS));
-	}
+	pressed = READ_ONCE(gf_dev->last_touch_mode) && READ_ONCE(g_dimlayer_hbm);
+
+	/* Puts the spot into the picture or takes the light away. */
+	if (xchg(&g_fod_changed, false))
+		by_display = dpu_crtc_fod_refresh() != -EOPNOTSUPP;
+	if (by_display)
+		WRITE_ONCE(g_fod_hbm_active, spot || pressed);
+	else
+		gf_fod_set_hbm(spot || pressed);
+
 	/* The sensor may only look once the spot is lit. */
-	if (enabled && spot && !last_spot)
+	if (!spot && !pressed)
+		cancel_delayed_work(&g_ui_ready_work);
+	else if (spot && !last_spot)
 		mod_delayed_work(system_highpri_wq, &g_ui_ready_work,
 				 msecs_to_jiffies(GF_UI_READY_DELAY_MS));
+	else if (pressed && !last_pressed && !READ_ONCE(g_spot_supported))
+		mod_delayed_work(system_highpri_wq, &g_ui_ready_work,
+				 msecs_to_jiffies(GF_UI_READY_FALLBACK_MS));
 	last_spot = spot;
+	last_pressed = pressed;
 }
 
 static DECLARE_WORK(g_fod_hbm_work, gf_fod_hbm_work);
+
+static void gf_fod_update(void)
+{
+	WRITE_ONCE(g_fod_changed, true);
+	queue_work(system_highpri_wq, &g_fod_hbm_work);
+}
+
+bool goodix_fp_dimlayer(void)
+{
+	return READ_ONCE(g_dimlayer_hbm);
+}
+
+bool goodix_fp_pressed(void)
+{
+	struct gf_dev *gf_dev = READ_ONCE(g_gf);
+
+	return gf_dev && READ_ONCE(gf_dev->last_touch_mode);
+}
+
+/* How dark the rest of the picture has to be depends on the brightness. */
+void goodix_fp_brightness_changed(void)
+{
+	if (READ_ONCE(g_dimlayer_hbm))
+		gf_fod_update();
+}
 
 void goodix_fp_spot_shown(bool shown)
 {
@@ -268,7 +306,7 @@ static ssize_t dimlayer_hbm_store(struct kobject *kobj,
 		return -EINVAL;
 	g_dimlayer_hbm = val;
 	/* This node enables FOD composition. Touch events start illumination. */
-	queue_work(system_highpri_wq, &g_fod_hbm_work);
+	gf_fod_update();
 	return count;
 }
 
@@ -445,7 +483,7 @@ static long gf_display_ioctl(struct file *filp, unsigned int cmd, unsigned long 
 		break;
 	case 0x1f:
 		g_dimlayer_hbm = val;
-		queue_work(system_highpri_wq, &g_fod_hbm_work);
+		gf_fod_update();
 		break;
 	case 0x21:
 		g_dimlayer_bl_en = val;
@@ -617,7 +655,7 @@ static void gf_notify_touch(struct gf_dev *gf_dev, u8 state)
 	if (gf_dev->fp_ws)
 		__pm_wakeup_event(gf_dev->fp_ws, WAKELOCK_HOLD_TIME_MS);
 	gf_sendnlmsg(state ? GF_NET_EVENT_TP_TOUCHDOWN : GF_NET_EVENT_TP_TOUCHUP);
-	queue_work(system_highpri_wq, &g_fod_hbm_work);
+	gf_fod_update();
 }
 
 /* Forward touchscreen events in the FOD sensor zone to Goodix HAL */

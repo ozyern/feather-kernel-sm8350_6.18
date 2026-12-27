@@ -364,6 +364,8 @@ fallback:
 
 	vblank_get(kms, crtc_mask);
 
+	dpu_crtc_fod_update_hbm(state);
+
 	/*
 	 * Flush hardware updates:
 	 */
@@ -383,6 +385,8 @@ fallback:
 	kms->funcs->complete_commit(kms, crtc_mask);
 	unlock_crtcs(kms, crtc_mask);
 	kms->funcs->disable_commit(kms);
+
+	dpu_crtc_fod_frame_done(state);
 
 	drm_atomic_helper_commit_hw_done(state);
 	drm_atomic_helper_cleanup_planes(dev, state);

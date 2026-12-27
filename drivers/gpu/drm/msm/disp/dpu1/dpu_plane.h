@@ -46,8 +46,14 @@ struct dpu_plane_state {
 
 	bool needs_dirtyfb;
 
+	/* PLANE_CUST of the vendor kernel, see MARTINI_LAYER_FP_PRESSED */
+	u32 martini_cust;
+
 	struct dpu_hw_fmt_layout layout;
 };
+
+/* The layer with the bright spot for the optical fingerprint sensor. */
+#define MARTINI_LAYER_FP_PRESSED	2
 
 #define to_dpu_plane_state(x) \
 	container_of(x, struct dpu_plane_state, base)

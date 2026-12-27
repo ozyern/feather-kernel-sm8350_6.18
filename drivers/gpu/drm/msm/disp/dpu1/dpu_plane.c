@@ -86,6 +86,7 @@ static const uint32_t qcom_compressed_supported_formats[] = {
 struct dpu_plane {
 	struct drm_plane base;
 	struct drm_property *martini_alpha;
+	struct drm_property *martini_cust;
 
 	enum dpu_sspp pipe;
 
@@ -1709,7 +1710,13 @@ static int dpu_plane_atomic_set_property(struct drm_plane *plane,
 					 struct drm_plane_state *state,
 					 struct drm_property *property, u64 val)
 {
-	if (property != to_dpu_plane(plane)->martini_alpha || val > U8_MAX)
+	struct dpu_plane *pdpu = to_dpu_plane(plane);
+
+	if (pdpu->martini_cust && property == pdpu->martini_cust) {
+		to_dpu_plane_state(state)->martini_cust = val;
+		return 0;
+	}
+	if (property != pdpu->martini_alpha || val > U8_MAX)
 		return -EINVAL;
 
 	state->alpha = val * MARTINI_ALPHA_SCALE;
@@ -1720,7 +1727,13 @@ static int dpu_plane_atomic_get_property(struct drm_plane *plane,
 					 const struct drm_plane_state *state,
 					 struct drm_property *property, u64 *val)
 {
-	if (property != to_dpu_plane(plane)->martini_alpha)
+	struct dpu_plane *pdpu = to_dpu_plane(plane);
+
+	if (pdpu->martini_cust && property == pdpu->martini_cust) {
+		*val = to_dpu_plane_state(state)->martini_cust;
+		return 0;
+	}
+	if (property != pdpu->martini_alpha)
 		return -EINVAL;
 
 	*val = state->alpha / MARTINI_ALPHA_SCALE;
@@ -1742,6 +1755,13 @@ static int dpu_plane_add_alpha_property(struct dpu_plane *pdpu)
 	/* Keep the property private so DRM dispatches through our callbacks. */
 	pdpu->martini_alpha = prop;
 	drm_object_attach_property(&plane->base, prop, U8_MAX);
+
+	/* The composer marks the layers of the fingerprint sensor with it. */
+	prop = drm_property_create_range(plane->dev, 0, "PLANE_CUST", 0, INT_MAX);
+	if (!prop)
+		return -ENOMEM;
+	pdpu->martini_cust = prop;
+	drm_object_attach_property(&plane->base, prop, 0);
 	return 0;
 }
 

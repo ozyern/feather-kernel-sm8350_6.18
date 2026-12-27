@@ -26,6 +26,7 @@
 #include <linux/usb/hcd.h>
 #include <linux/usb.h>
 #include "core.h"
+#include "io.h"
 
 /* USB QSCRATCH Hardware registers */
 #define QSCRATCH_HS_PHY_CTRL			0x10
@@ -94,6 +95,7 @@ struct dwc3_qcom {
 	bool			vbus_seen;
 	bool			vbus_check;
 	bool			vbus_lost;
+	unsigned int		vbus_retries;
 
 	enum usb_dr_mode	mode;
 	bool			is_suspended;
@@ -165,51 +167,109 @@ static int dwc3_qcom_host_notifier(struct notifier_block *nb,
 	return NOTIFY_DONE;
 }
 
+/* A host sends a start of frame every millisecond unless the bus is suspended. */
+static bool dwc3_qcom_host_alive(struct dwc3 *dwc)
+{
+	u32 frame = DWC3_DSTS_SOFFN(dwc3_readl(dwc, DWC3_DSTS));
+
+	usleep_range(5000, 6000);
+	return DWC3_DSTS_SOFFN(dwc3_readl(dwc, DWC3_DSTS)) != frame;
+}
+
 /*
  * With the VBUS override always on, the controller does not notice that the
  * cable was pulled: no disconnect event, and the gadget wakeup source keeps
  * the system awake. Follow the charger's USB state instead. Only drop the
  * override after a real online -> offline change, so that a charger driver
  * that is late or absent cannot disable USB.
+ *
+ * The charger also reports offline for a moment when it changes the charging
+ * mode and does not always announce the return. Never cut off a host that is
+ * still talking, and look again by ourselves instead of relying on events.
  */
+#define DWC3_QCOM_CABLE_RETRIES	20
+
 static void dwc3_qcom_psy_work(struct work_struct *work)
 {
 	struct dwc3_qcom *qcom = container_of(to_delayed_work(work), struct dwc3_qcom, psy_work);
+	struct dwc3 *dwc = platform_get_drvdata(qcom->dwc3);
 	union power_supply_propval val;
 	struct power_supply *psy;
+	unsigned int delay = 0;
+	bool gadget;
 	int ret;
 
-	if (qcom->mode == USB_DR_MODE_HOST)
+	if (qcom->mode == USB_DR_MODE_HOST || !dwc)
 		return;
+	gadget = dwc->gadget && dwc->gadget_driver &&
+		 dwc->current_dr_role == DWC3_GCTL_PRTCAP_DEVICE;
 
 	psy = power_supply_get_by_name("usb");
 	if (!psy)
 		return;
 	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE, &val);
 	power_supply_put(psy);
-	if (ret)
-		return;
+	if (ret) {
+		/* The charger firmware can restart, do not lose track of it. */
+		if (qcom->vbus_seen)
+			delay = 10 * HZ;
+		goto again;
+	}
+
+	/* An event from the unplugged bus must not keep the system awake. */
+	WRITE_ONCE(dwc->gadget_unplugged, !val.intval && (qcom->vbus_lost || qcom->is_suspended));
+	if (READ_ONCE(dwc->gadget_unplugged))
+		__pm_relax(dwc->gadget_ws);
+
+	/* The registers cannot be used now, look again later. */
+	if (qcom->is_suspended) {
+		if (qcom->vbus_seen)
+			delay = 3 * HZ;
+		goto again;
+	}
 
 	if (val.intval) {
 		qcom->vbus_seen = true;
 		qcom->vbus_check = false;
-		if (!qcom->vbus_lost)
-			return;
-		qcom->vbus_lost = false;
-	} else {
-		if (!qcom->vbus_seen || qcom->vbus_lost)
-			return;
-		/* The charger drops out for a moment when it changes the mode. */
-		if (!qcom->vbus_check) {
+		WRITE_ONCE(dwc->gadget_cable, true);
+		delay = 10 * HZ;
+		if (qcom->vbus_lost) {
+			qcom->vbus_lost = false;
+			/* Start over, the controller hangs after the bus reset otherwise. */
+			if (gadget)
+				usb_gadget_disconnect(dwc->gadget);
+			dwc3_qcom_vbus_override_enable(qcom, true);
+			if (gadget)
+				usb_gadget_connect(dwc->gadget);
+			dev_info(qcom->dev, "USB cable connected\n");
+		}
+	} else if (qcom->vbus_lost) {
+		if (qcom->vbus_retries) {
+			qcom->vbus_retries--;
+			delay = 3 * HZ;
+		}
+	} else if (qcom->vbus_seen) {
+		if (!qcom->vbus_check || dwc3_qcom_host_alive(dwc)) {
 			qcom->vbus_check = true;
-			queue_delayed_work(system_freezable_wq, &qcom->psy_work, HZ);
-			return;
+			delay = HZ;
+			goto again;
 		}
 		qcom->vbus_check = false;
 		qcom->vbus_lost = true;
+		qcom->vbus_retries = DWC3_QCOM_CABLE_RETRIES;
+		delay = 3 * HZ;
+		WRITE_ONCE(dwc->gadget_cable, false);
+		WRITE_ONCE(dwc->gadget_unplugged, true);
+		/* Stop the transfers first, they cannot be stopped without VBUS. */
+		if (gadget)
+			usb_gadget_disconnect(dwc->gadget);
+		dwc3_qcom_vbus_override_enable(qcom, false);
+		__pm_relax(dwc->gadget_ws);
+		dev_info(qcom->dev, "USB cable removed\n");
 	}
-	dwc3_qcom_vbus_override_enable(qcom, !qcom->vbus_lost);
-	dev_info(qcom->dev, "USB cable %s\n", qcom->vbus_lost ? "removed" : "connected");
+again:
+	if (delay)
+		queue_delayed_work(system_freezable_wq, &qcom->psy_work, delay);
 }
 
 static int dwc3_qcom_psy_notifier(struct notifier_block *nb,
@@ -220,7 +280,7 @@ static int dwc3_qcom_psy_notifier(struct notifier_block *nb,
 
 	/* Clocks are off during system sleep, the freezable queue waits. */
 	if (event == PSY_EVENT_PROP_CHANGED && !strcmp(psy->desc->name, "usb"))
-		queue_delayed_work(system_freezable_wq, &qcom->psy_work, 0);
+		mod_delayed_work(system_freezable_wq, &qcom->psy_work, 0);
 
 	return NOTIFY_DONE;
 }
@@ -601,7 +661,7 @@ static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
 
 	/* The cable may have changed during sleep. */
 	if (qcom->psy_nb.notifier_call)
-		queue_delayed_work(system_freezable_wq, &qcom->psy_work, 0);
+		mod_delayed_work(system_freezable_wq, &qcom->psy_work, 0);
 
 	return 0;
 }
@@ -968,6 +1028,8 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 		qcom->psy_nb.notifier_call = dwc3_qcom_psy_notifier;
 		if (power_supply_reg_notifier(&qcom->psy_nb))
 			qcom->psy_nb.notifier_call = NULL;
+		else
+			queue_delayed_work(system_freezable_wq, &qcom->psy_work, 10 * HZ);
 	}
 
 	return 0;

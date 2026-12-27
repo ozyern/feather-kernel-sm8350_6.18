@@ -4568,10 +4568,20 @@ static void dwc3_gadget_update_wakelock(struct dwc3 *dwc, unsigned int event)
 	case DWC3_DEVICE_EVENT_RESET:
 	case DWC3_DEVICE_EVENT_CONNECT_DONE:
 	case DWC3_DEVICE_EVENT_WAKEUP:
+		if (READ_ONCE(dwc->gadget_unplugged))
+			break;
 		__pm_stay_awake(dwc->gadget_ws);
 		break;
-	case DWC3_DEVICE_EVENT_DISCONNECT:
 	case DWC3_DEVICE_EVENT_SUSPEND:
+		/*
+		 * A computer suspends an idle phone and expects an answer when
+		 * it resumes the bus, which a sleeping phone cannot give. Only
+		 * the cable going away ends this, see dwc3_qcom_psy_work().
+		 */
+		if (READ_ONCE(dwc->gadget_cable))
+			break;
+		fallthrough;
+	case DWC3_DEVICE_EVENT_DISCONNECT:
 		__pm_relax(dwc->gadget_ws);
 		break;
 	}
@@ -4818,6 +4828,7 @@ int dwc3_gadget_init(struct dwc3 *dwc)
 	}
 
 	dwc->irq_gadget = irq;
+	INIT_DELAYED_WORK(&dwc->ep0_stuck_work, dwc3_ep0_stuck_work);
 
 	dwc->ep0_trb = dma_alloc_coherent(dwc->sysdev,
 					  sizeof(*dwc->ep0_trb) * 2,
@@ -4942,6 +4953,7 @@ void dwc3_gadget_exit(struct dwc3 *dwc)
 
 	dwc3_enable_susphy(dwc, true);
 	usb_del_gadget(dwc->gadget);
+	cancel_delayed_work_sync(&dwc->ep0_stuck_work);
 	wakeup_source_unregister(dwc->gadget_ws);
 	dwc->gadget_ws = NULL;
 	dwc3_gadget_free_endpoints(dwc);
@@ -4957,6 +4969,7 @@ int dwc3_gadget_suspend(struct dwc3 *dwc)
 {
 	int ret;
 
+	cancel_delayed_work_sync(&dwc->ep0_stuck_work);
 	ret = dwc3_gadget_soft_disconnect(dwc);
 	/*
 	 * Attempt to reset the controller's state. Likely no

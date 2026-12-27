@@ -1089,6 +1089,8 @@ struct dwc3_glue_ops {
  * @num_eps: number of endpoints
  * @ep0_next_event: hold the next expected event
  * @ep0state: state of endpoint zero
+ * @ep0_stuck_work: looks for a SETUP packet that cannot be received
+ * @ep0_stuck_count: number of checks in a row that found one
  * @link_state: link state
  * @speed: device speed (super, high, full, low)
  * @hwparams: copy of hwparams registers
@@ -1113,6 +1115,8 @@ struct dwc3_glue_ops {
  * @connected: true when we're connected to a host, false otherwise
  * @softconnect: true when gadget connect is called, false when disconnect runs
  * @delayed_status: true when gadget driver asks for delayed status
+ * @ep0_waiting: true while a control request waits for the gadget driver
+ * @ep0_abandoned: true when the host gave up on the last control request
  * @ep0_bounced: true when we used bounce buffer
  * @ep0_expect_in: true when we expect a DATA IN transfer
  * @sysdev_is_parent: true when dwc3 device has a parent driver
@@ -1335,6 +1339,8 @@ struct dwc3 {
 
 	enum dwc3_ep0_next	ep0_next_event;
 	enum dwc3_ep0_state	ep0state;
+	struct delayed_work	ep0_stuck_work;
+	unsigned int		ep0_stuck_count;
 	enum dwc3_link_state	link_state;
 
 	u16			u2sel;
@@ -1370,10 +1376,16 @@ struct dwc3 {
 	const char		*hsphy_interface;
 
 	struct wakeup_source	*gadget_ws;
+	/* the charger sees a cable, set by the glue driver */
+	bool			gadget_cable;
+	/* the charger saw the cable go away */
+	bool			gadget_unplugged;
 
 	unsigned		connected:1;
 	unsigned		softconnect:1;
 	unsigned		delayed_status:1;
+	unsigned		ep0_waiting:1;
+	unsigned		ep0_abandoned:1;
 	unsigned		ep0_bounced:1;
 	unsigned		ep0_expect_in:1;
 	unsigned		sysdev_is_parent:1;

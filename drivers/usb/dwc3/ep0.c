@@ -17,6 +17,7 @@
 #include <linux/io.h>
 #include <linux/list.h>
 #include <linux/dma-mapping.h>
+#include <linux/workqueue.h>
 
 #include <linux/usb/ch9.h>
 #include <linux/usb/gadget.h>
@@ -207,11 +208,19 @@ int dwc3_gadget_ep0_queue(struct usb_ep *ep, struct usb_request *request,
 		goto out;
 	}
 
+	/* The answer is too late, the host has already given up. */
+	if (dwc->ep0_abandoned) {
+		ret = -ECONNRESET;
+		goto out;
+	}
+
 	/* we share one TRB for ep0/1 */
 	if (!list_empty(&dep->pending_list)) {
 		ret = -EBUSY;
 		goto out;
 	}
+
+	dwc->ep0_waiting = false;
 
 	ret = __dwc3_gadget_ep0_queue(dep, req);
 
@@ -284,6 +293,7 @@ void dwc3_ep0_out_start(struct dwc3 *dwc)
 	int                             i;
 
 	complete(&dwc->ep0_in_setup);
+	dwc->ep0_waiting = false;
 
 	dep = dwc->eps[0];
 	dwc3_ep0_prepare_one_trb(dep, dwc->ep0_trb_addr, 8,
@@ -823,6 +833,47 @@ static int dwc3_ep0_std_request(struct dwc3 *dwc, struct usb_ctrlrequest *ctrl)
 	return ret;
 }
 
+/*
+ * The gadget driver may take long to answer a control request, or never do it,
+ * e.g. FunctionFS without a reader. When the host gives up and sends the next
+ * SETUP packet, there is no TRB for it and no event either. The packet stays in
+ * the RxFIFO, which all OUT endpoints share, and every transfer stops for good.
+ *
+ * Data for other endpoints leaves the FIFO in no time. If it is not empty for
+ * several checks in a row, drop the old request and receive the new one.
+ */
+#define DWC3_EP0_STUCK_INTERVAL	msecs_to_jiffies(100)
+#define DWC3_EP0_STUCK_CHECKS	3
+
+void dwc3_ep0_stuck_work(struct work_struct *work)
+{
+	struct dwc3 *dwc = container_of(to_delayed_work(work), struct dwc3, ep0_stuck_work);
+	unsigned long flags;
+
+	spin_lock_irqsave(&dwc->lock, flags);
+	if (!dwc->ep0_waiting || !dwc->softconnect || !dwc->connected ||
+	    (dwc->eps[0]->flags & DWC3_EP_TRANSFER_STARTED) ||
+	    (dwc->eps[1]->flags & DWC3_EP_TRANSFER_STARTED))
+		goto out;
+
+	if (dwc3_readl(dwc, DWC3_DSTS) & DWC3_DSTS_RXFIFOEMPTY)
+		dwc->ep0_stuck_count = 0;
+	else
+		dwc->ep0_stuck_count++;
+
+	if (dwc->ep0_stuck_count < DWC3_EP0_STUCK_CHECKS) {
+		queue_delayed_work(system_freezable_wq, &dwc->ep0_stuck_work,
+				   DWC3_EP0_STUCK_INTERVAL);
+		goto out;
+	}
+
+	dev_info(dwc->dev, "host gave up on an unanswered control request\n");
+	dwc->ep0_abandoned = true;
+	dwc3_ep0_stall_and_restart(dwc);
+out:
+	spin_unlock_irqrestore(&dwc->lock, flags);
+}
+
 static void dwc3_ep0_inspect_setup(struct dwc3 *dwc,
 		const struct dwc3_event_depevt *event)
 {
@@ -830,6 +881,7 @@ static void dwc3_ep0_inspect_setup(struct dwc3 *dwc,
 	int ret = -EINVAL;
 	u32 len;
 
+	dwc->ep0_abandoned = false;
 	if (!dwc->gadget_driver || !dwc->softconnect || !dwc->connected)
 		goto out;
 
@@ -846,6 +898,9 @@ static void dwc3_ep0_inspect_setup(struct dwc3 *dwc,
 		dwc->ep0_next_event = DWC3_EP0_NRDY_DATA;
 	}
 
+	/* Cleared when the gadget driver queues its answer. */
+	dwc->ep0_waiting = true;
+
 	if ((ctrl->bRequestType & USB_TYPE_MASK) == USB_TYPE_STANDARD)
 		ret = dwc3_ep0_std_request(dwc, ctrl);
 	else
@@ -853,6 +908,12 @@ static void dwc3_ep0_inspect_setup(struct dwc3 *dwc,
 
 	if (ret == USB_GADGET_DELAYED_STATUS)
 		dwc->delayed_status = true;
+
+	if (ret >= 0 && dwc->ep0_waiting && (dwc->three_stage_setup || dwc->delayed_status)) {
+		dwc->ep0_stuck_count = 0;
+		mod_delayed_work(system_freezable_wq, &dwc->ep0_stuck_work,
+				 DWC3_EP0_STUCK_INTERVAL);
+	}
 
 out:
 	if (ret < 0)

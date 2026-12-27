@@ -23,6 +23,26 @@
 	};
 };
 
+/*
+ * Wi-Fi link. Without its own votes the path to memory is only up while another
+ * device uses the bus.
+ * aggre2_noc MASTER_PCIE_0 -> mc_virt SLAVE_EBI1,
+ * gem_noc MASTER_APPSS_PROC -> config_noc SLAVE_PCIE_0.
+ */
+&{/soc@0/pcie@1c00000} {
+	interconnects = <0x6b 6 7 0x64 1 7>, <0x65 2 3 0x66 57 3>;
+	interconnect-names = "pcie-mem", "cpu-pcie";
+	/* The stock kernel holds CX at NOM while the link is up. */
+	required-opps = <0x93>;
+	/* Matches the stock device tree. */
+	dma-coherent;
+};
+
+/* The power switches in GCC hang off CX, keep it up while one of them is on. */
+&{/soc@0/clock-controller@100000} {
+	power-domains = <0x36 0>;
+};
+
 /* The two amplifier reset lines are swapped relative to the 9RT. */
 &{/soc@0/geniqup@8c0000/i2c@894000/tfa98xx@34} {
 	reset-gpios = <0x39 15 0>;
@@ -271,4 +291,161 @@
 
 &{/soc@0/geniqup@ac0000/i2c@a94000/pmic@8/regulators/ldo7} {
 	qcom,min-dropout-voltage = <200000>;
+};
+
+/* Haptic motor, the 9RT drives its motor from the PMIC instead. */
+&{/soc@0/pinctrl@f100000} {
+	haptic_irq: haptic-irq-state {
+		pins = "gpio14";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	haptic_reset: haptic-reset-state {
+		pins = "gpio75";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
+
+&{/soc@0/geniqup@8c0000/i2c@88c000} {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	aw8697_haptic@5a {
+		compatible = "awinic,aw8697_haptic";
+		reg = <0x5a>;
+		reset-gpio = <0x39 75 0>;
+		irq-gpio = <0x39 14 0>;
+		qcom,device_id = <9595>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&haptic_irq>, <&haptic_reset>;
+	};
+};
+
+/* The motor hangs off the AW8697, not off the PMIC as on the 9RT. */
+&{/soc@0/spmi@c440000/pmic@3/haptics@f000} {
+	status = "disabled";
+};
+
+/*
+ * Storage, the Wi-Fi link and the display share these supplies. The stock
+ * kernel starts them in high power mode (3 = RPMH_REGULATOR_MODE_HPM).
+ */
+&{/soc@0/rsc@18200000/regulators-0/ldo5} {
+	regulator-initial-mode = <3>;
+};
+
+&{/soc@0/rsc@18200000/regulators-0/ldo6} {
+	regulator-initial-mode = <3>;
+};
+
+&{/soc@0/rsc@18200000/regulators-0/ldo7} {
+	regulator-initial-mode = <3>;
+};
+
+&{/soc@0/rsc@18200000/regulators-0/ldo9} {
+	regulator-initial-mode = <3>;
+};
+
+/* Alarms of the battery voltage and current, see the zones below. */
+&{/soc@0/spmi@c440000/pmic@3} {
+	bcl@4700 {
+		compatible = "qcom,bcl-v5";
+		reg = <0x4700>;
+		interrupts = <3 0x47 0 1>, <3 0x47 1 1>, <3 0x47 2 1>;
+		#thermal-sensor-cells = <1>;
+		phandle = <0x7200>;
+	};
+};
+
+/*
+ * The stock kernel limits the GPU in the same steps and turns off CPU 6 and 7
+ * at level 1. Lower their clocks instead, and those of all big cores at level 2.
+ */
+&{/thermal-zones} {
+	bat-level0-thermal {
+		polling-delay-passive = <500>;
+		thermal-sensors = <0x7200 0>;
+
+		trips {
+			battery-low0 {
+				temperature = <1000>;
+				hysteresis = <500>;
+				type = "passive";
+				phandle = <0x7201>;
+			};
+		};
+
+		cooling-maps {
+			map0 {
+				trip = <0x7201>;
+				cooling-device = <0xdb 2 2>;
+			};
+		};
+	};
+
+	bat-level1-thermal {
+		polling-delay-passive = <500>;
+		thermal-sensors = <0x7200 1>;
+
+		trips {
+			battery-low1 {
+				temperature = <1000>;
+				hysteresis = <500>;
+				type = "passive";
+				phandle = <0x7202>;
+			};
+		};
+
+		cooling-maps {
+			map0 {
+				trip = <0x7202>;
+				cooling-device = <0xdb 4 4>;
+			};
+
+			map1 {
+				trip = <0x7202>;
+				cooling-device = <0x18 8 8>;
+			};
+
+			map2 {
+				trip = <0x7202>;
+				cooling-device = <0x1b 12 12>;
+			};
+		};
+	};
+
+	bat-level2-thermal {
+		polling-delay-passive = <500>;
+		thermal-sensors = <0x7200 2>;
+
+		trips {
+			battery-low2 {
+				temperature = <1000>;
+				hysteresis = <500>;
+				type = "passive";
+				phandle = <0x7203>;
+			};
+		};
+
+		cooling-maps {
+			map0 {
+				trip = <0x7203>;
+				cooling-device = <0xdb 9 9>;
+			};
+
+			map1 {
+				trip = <0x7203>;
+				cooling-device = <0x18 15 15>;
+			};
+
+			map2 {
+				trip = <0x7203>;
+				cooling-device = <0x1b 18 18>;
+			};
+		};
+	};
 };

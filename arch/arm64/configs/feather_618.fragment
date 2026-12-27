@@ -54,3 +54,11 @@ CONFIG_DPM_WATCHDOG=y
 CONFIG_DPM_WATCHDOG_ENABLED=y
 CONFIG_BOOTPARAM_HARDLOCKUP_PANIC=y
 CONFIG_HAVEN_VWDT=y
+
+# Haptic motor of the OnePlus 9 Pro. The ROM selects the "transient" LED
+# trigger, which would replace the vibrator files of the driver.
+CONFIG_OPLUS_HAPTIC_AW8697=y
+# CONFIG_LEDS_TRIGGER_TRANSIENT is not set
+
+# Slow down when a weak battery cannot hold its voltage, like the stock kernel
+CONFIG_QCOM_SPMI_BCL=y

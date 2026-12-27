@@ -383,6 +383,36 @@ static int pwrseq_qcom_wcn_match(struct pwrseq_device *pwrseq,
 	return PWRSEQ_MATCH_OK;
 }
 
+/* Coarsest step of the supplies, some of the values lie in between. */
+#define QCA6490_VREG_STEP_UV	16000
+
+/*
+ * The rails of the QCA6490 are shared and their constraints start far below
+ * what the chip needs. Without a voltage request of its own it only works for
+ * as long as somebody else asks for more, which ends in system sleep.
+ */
+static void pwrseq_qcom_wcn_set_voltages(struct device *dev,
+					 struct pwrseq_qcom_wcn_ctx *ctx)
+{
+	char prop[48];
+	u32 uv[2];
+	int i, ret;
+
+	for (i = 0; i < ctx->pdata->num_vregs; i++) {
+		snprintf(prop, sizeof(prop), "qcom,%s-config", ctx->pdata->vregs[i]);
+		/* The other cells are the load, a delay and an unvote flag. */
+		if (of_property_read_u32_array(dev->of_node, prop, uv, ARRAY_SIZE(uv)))
+			continue;
+
+		/* The stock kernel rounds up to the next step of the supply. */
+		ret = regulator_set_voltage(ctx->regs[i].consumer, uv[0],
+					    max(uv[1], uv[0] + QCA6490_VREG_STEP_UV - 1));
+		if (ret)
+			dev_warn(dev, "cannot set %s to %u uV: %d\n",
+				 ctx->pdata->vregs[i], uv[0], ret);
+	}
+}
+
 static int pwrseq_qcom_wcn_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -413,6 +443,9 @@ static int pwrseq_qcom_wcn_probe(struct platform_device *pdev)
 	if (ret < 0)
 		return dev_err_probe(dev, ret,
 				     "Failed to get all regulators\n");
+
+	if (ctx->pdata == &pwrseq_qca6490_of_data)
+		pwrseq_qcom_wcn_set_voltages(dev, ctx);
 
 	ctx->bt_gpio = devm_gpiod_get_optional(dev, "bt-enable", GPIOD_OUT_LOW);
 	if (IS_ERR(ctx->bt_gpio))

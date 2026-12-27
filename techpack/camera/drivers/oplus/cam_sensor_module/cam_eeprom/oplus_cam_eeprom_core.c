@@ -71,14 +71,14 @@ int EEPROM_RamWrite32A(struct cam_eeprom_ctrl_t *e_ctrl,uint32_t addr, uint32_t 
                 if(e_ctrl->change_cci && chip_version_old == FALSE){
                         rc = camera_io_dev_write(&(e_ctrl->io_master_info_ois), &i2c_write);
                         if (rc < 0) {
-                                CAM_ERR(CAM_EEPROM, "write 0x%04x failed, retry:%d", addr, i+1);
+                                CAM_ERR_RATE_LIMIT(CAM_EEPROM, "write 0x%04x failed, retry:%d", addr, i+1);
                         } else {
                                 return rc;
                         }
                 }else {
                         rc = camera_io_dev_write(&(e_ctrl->io_master_info), &i2c_write);
                         if (rc < 0) {
-                                CAM_ERR(CAM_EEPROM, "write 0x%04x failed, retry:%d", addr, i+1);
+                                CAM_ERR_RATE_LIMIT(CAM_EEPROM, "write 0x%04x failed, retry:%d", addr, i+1);
                         } else {
                                 return rc;
                         }
@@ -102,7 +102,7 @@ int EEPROM_RamRead32A(struct cam_eeprom_ctrl_t *e_ctrl,uint32_t addr, uint32_t* 
                         rc = camera_io_dev_read(&(e_ctrl->io_master_info_ois), (uint32_t)addr, (uint32_t *)data,
                                                 CAMERA_SENSOR_I2C_TYPE_WORD, CAMERA_SENSOR_I2C_TYPE_DWORD);
                         if (rc < 0) {
-                                CAM_ERR(CAM_EEPROM, "read 0x%04x failed, retry:%d", addr, i+1);
+                                CAM_ERR_RATE_LIMIT(CAM_EEPROM, "read 0x%04x failed, retry:%d", addr, i+1);
                         } else {
                                 return rc;
                         }
@@ -110,7 +110,7 @@ int EEPROM_RamRead32A(struct cam_eeprom_ctrl_t *e_ctrl,uint32_t addr, uint32_t* 
                         rc = camera_io_dev_read(&(e_ctrl->io_master_info), (uint32_t)addr, (uint32_t *)data,
                                                 CAMERA_SENSOR_I2C_TYPE_WORD, CAMERA_SENSOR_I2C_TYPE_DWORD);
                         if (rc < 0) {
-                                CAM_ERR(CAM_EEPROM, "read 0x%04x failed, retry:%d", addr, i+1);
+                                CAM_ERR_RATE_LIMIT(CAM_EEPROM, "read 0x%04x failed, retry:%d", addr, i+1);
                         } else {
                                 return rc;
                         }
@@ -206,7 +206,7 @@ int EEPROM_RamReadByte(struct cam_eeprom_ctrl_t *e_ctrl,uint32_t addr, uint32_t*
 		                        CAMERA_SENSOR_I2C_TYPE_WORD, CAMERA_SENSOR_I2C_TYPE_BYTE);
 
 		if (rc < 0) {
-			CAM_ERR(CAM_EEPROM, "read 0x%04x failed, retry:%d", addr, i+1);
+			CAM_ERR_RATE_LIMIT(CAM_EEPROM, "read 0x%04x failed, retry:%d", addr, i+1);
 		} else {
 			CAM_ERR(CAM_EEPROM, "read 0x%04x = 0x%02x", addr, *data);
 			return rc;

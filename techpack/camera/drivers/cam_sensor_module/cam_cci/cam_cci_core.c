@@ -1883,7 +1883,7 @@ int32_t cam_cci_core_cfg(struct v4l2_subdev *sd,
 	}
 
 	if ((cci_dev->cci_master_info[master].status < 0) && (cci_ctrl->cmd != MSM_CCI_RELEASE)) {
-		CAM_WARN(CAM_CCI, "CCI hardware is resetting");
+		CAM_WARN_RATE_LIMIT(CAM_CCI, "CCI hardware is resetting");
 		return -EAGAIN;
 	}
 	CAM_DBG(CAM_CCI, "master = %d, cmd = %d", master, cci_ctrl->cmd);

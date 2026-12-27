@@ -15,6 +15,7 @@
 #include <linux/interrupt.h>
 #include <linux/ioctl.h>
 #include <linux/kernel.h>
+#include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
@@ -150,28 +151,62 @@ extern int ams662zs01_set_seed(u32 mode);
 extern int ams662zs01_set_aod_light_mode(u32 mode);
 
 static bool g_fod_hbm_active;
+/* The composer has marked the layer with the bright spot at least once. */
+static bool g_spot_supported;
+static bool g_spot_shown;
+
+/* Frames until the light of the panel and the spot are really visible. */
+#define GF_UI_READY_DELAY_MS		34
+/* The same without a notification from the composer. */
+#define GF_UI_READY_FALLBACK_MS		100
+
+static void gf_ui_ready_work(struct work_struct *work)
+{
+	if (READ_ONCE(g_fod_hbm_active))
+		gf_sendnlmsg(GF_NET_EVENT_UI_READY);
+}
+
+static DECLARE_DELAYED_WORK(g_ui_ready_work, gf_ui_ready_work);
 
 static void gf_fod_hbm_work(struct work_struct *work)
 {
 	struct gf_dev *gf_dev = READ_ONCE(g_gf);
-	bool pressed, enabled;
+	bool enabled, spot = READ_ONCE(g_spot_shown);
+	static bool last_spot;
 	int ret;
 
 	if (!gf_dev)
 		return;
-	pressed = READ_ONCE(gf_dev->last_touch_mode);
-	enabled = pressed && READ_ONCE(g_dimlayer_hbm);
-	if (enabled == g_fod_hbm_active)
-		return;
-	ret = oplus_panel_set_hbm(enabled);
-	if (ret)
-		return;
-	g_fod_hbm_active = enabled;
-	if (enabled && READ_ONCE(gf_dev->last_touch_mode))
-		gf_sendnlmsg(GF_NET_EVENT_UI_READY);
+	enabled = spot || (READ_ONCE(gf_dev->last_touch_mode) && READ_ONCE(g_dimlayer_hbm));
+	if (enabled != g_fod_hbm_active) {
+		ret = oplus_panel_set_hbm(enabled);
+		if (ret)
+			return;
+		WRITE_ONCE(g_fod_hbm_active, enabled);
+		if (!enabled)
+			cancel_delayed_work(&g_ui_ready_work);
+		else if (!spot && !READ_ONCE(g_spot_supported))
+			mod_delayed_work(system_highpri_wq, &g_ui_ready_work,
+					 msecs_to_jiffies(GF_UI_READY_FALLBACK_MS));
+	}
+	/* The sensor may only look once the spot is lit. */
+	if (enabled && spot && !last_spot)
+		mod_delayed_work(system_highpri_wq, &g_ui_ready_work,
+				 msecs_to_jiffies(GF_UI_READY_DELAY_MS));
+	last_spot = spot;
 }
 
 static DECLARE_WORK(g_fod_hbm_work, gf_fod_hbm_work);
+
+void goodix_fp_spot_shown(bool shown)
+{
+	if (READ_ONCE(g_spot_shown) == shown)
+		return;
+	if (shown)
+		WRITE_ONCE(g_spot_supported, true);
+	WRITE_ONCE(g_spot_shown, shown);
+	queue_work(system_highpri_wq, &g_fod_hbm_work);
+}
 
 static ssize_t notify_fppress_show(struct kobject *kobj,
 				   struct kobj_attribute *attr, char *buf)
@@ -233,7 +268,7 @@ static ssize_t dimlayer_hbm_store(struct kobject *kobj,
 		return -EINVAL;
 	g_dimlayer_hbm = val;
 	/* This node enables FOD composition. Touch events start illumination. */
-	schedule_work(&g_fod_hbm_work);
+	queue_work(system_highpri_wq, &g_fod_hbm_work);
 	return count;
 }
 
@@ -343,6 +378,98 @@ static struct attribute *oplus_display_attrs[] = {
 
 static const struct attribute_group oplus_display_attr_group = {
 	.attrs = oplus_display_attrs,
+};
+
+/*
+ * /dev/oplus_display of the vendor kernel. The ROM prefers it over the files
+ * above. Only the controls that exist here, each takes one unsigned int.
+ */
+#define PANEL_SET(nr)			_IOW('o', nr, unsigned int)
+#define PANEL_GET(nr)			_IOWR('o', nr, unsigned int)
+
+static long gf_display_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+{
+	unsigned int __user *uptr = (unsigned int __user *)arg;
+	unsigned int val;
+
+	switch (cmd) {
+	case PANEL_GET(0x04):
+		return put_user(g_seed_mode, uptr);
+	case PANEL_GET(0x09):
+		return put_user(g_aod_light_mode, uptr);
+	case PANEL_GET(0x0b):
+		return put_user(4095, uptr);
+	case PANEL_GET(0x10):
+		return put_user(g_hbm_state, uptr);
+	case PANEL_GET(0x19):
+		return put_user(g_power_status, uptr);
+	case PANEL_GET(0x20):
+		return put_user(g_dimlayer_hbm, uptr);
+	case PANEL_GET(0x22):
+		return put_user(g_dimlayer_bl_en, uptr);
+	}
+
+	switch (cmd) {
+	case PANEL_SET(0x03):
+	case PANEL_SET(0x08):
+	case PANEL_SET(0x0f):
+	case PANEL_SET(0x18):
+	case PANEL_SET(0x1f):
+	case PANEL_SET(0x21):
+	case PANEL_SET(0x29):
+		if (get_user(val, uptr))
+			return -EFAULT;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	switch (_IOC_NR(cmd)) {
+	case 0x03:
+		g_seed_mode = val;
+		ams662zs01_set_seed(val);
+		break;
+	case 0x08:
+		g_aod_light_mode = val;
+		ams662zs01_set_aod_light_mode(val);
+		break;
+	case 0x0f:
+		g_hbm_state = val;
+		oplus_panel_set_hbm(val != 0);
+		break;
+	case 0x18:
+		if (val > 6)
+			return -EINVAL;
+		g_power_status = val;
+		oplus_panel_set_power_status(val);
+		break;
+	case 0x1f:
+		g_dimlayer_hbm = val;
+		queue_work(system_highpri_wq, &g_fod_hbm_work);
+		break;
+	case 0x21:
+		g_dimlayer_bl_en = val;
+		break;
+	case 0x29:
+		g_fppress_state = val;
+		if (g_gf)
+			gf_notify_touch(g_gf, !!val);
+		break;
+	}
+	return 0;
+}
+
+static const struct file_operations gf_display_fops = {
+	.owner = THIS_MODULE,
+	.unlocked_ioctl = gf_display_ioctl,
+	.compat_ioctl = compat_ptr_ioctl,
+};
+
+static struct miscdevice gf_display_dev = {
+	.minor = MISC_DYNAMIC_MINOR,
+	.name = "oplus_display",
+	.fops = &gf_display_fops,
+	.mode = 0660,
 };
 
 static int fp_id_show(struct seq_file *s, void *v)
@@ -490,10 +617,10 @@ static void gf_notify_touch(struct gf_dev *gf_dev, u8 state)
 	if (gf_dev->fp_ws)
 		__pm_wakeup_event(gf_dev->fp_ws, WAKELOCK_HOLD_TIME_MS);
 	gf_sendnlmsg(state ? GF_NET_EVENT_TP_TOUCHDOWN : GF_NET_EVENT_TP_TOUCHUP);
-	schedule_work(&g_fod_hbm_work);
+	queue_work(system_highpri_wq, &g_fod_hbm_work);
 }
 
-/* Forward Synaptics S3908 touch events in the FOD sensor zone to Goodix HAL */
+/* Forward touchscreen events in the FOD sensor zone to Goodix HAL */
 static bool g_tp_handler_registered;
 
 static void gf_tp_event(struct input_handle *handle, unsigned int type,
@@ -537,7 +664,9 @@ static int gf_tp_connect(struct input_handler *handler, struct input_dev *dev,
 	struct input_handle *handle;
 	int err;
 
-	if (!dev->name || !strstr(dev->name, "Synaptics"))
+	/* The touchscreen of the 9 Pro has the name the ROM looks for. */
+	if (!dev->name || (!strstr(dev->name, "Synaptics") &&
+			   strcmp(dev->name, "touchpanel")))
 		return -ENODEV;
 
 	handle = kzalloc(sizeof(*handle), GFP_KERNEL);
@@ -885,6 +1014,8 @@ static int goodix_fp_probe(struct platform_device *pdev)
 		if (!input_register_handler(&gf_tp_handler))
 			g_tp_handler_registered = true;
 	}
+	if (misc_register(&gf_display_dev))
+		dev_warn(dev, "no /dev/oplus_display\n");
 	platform_set_drvdata(pdev, gf_dev);
 	dev_info(dev, "goodix_optical_fp: probed %s (/dev/%s, irq=%d)\n",
 		 FP_ID_STR, GF_DEV_NAME, gf_dev->irq);
@@ -909,7 +1040,9 @@ static void goodix_fp_remove(struct platform_device *pdev)
 		input_unregister_handler(&gf_tp_handler);
 		g_tp_handler_registered = false;
 	}
+	misc_deregister(&gf_display_dev);
 	cancel_work_sync(&g_fod_hbm_work);
+	cancel_delayed_work_sync(&g_ui_ready_work);
 	if (g_nl_sk) {
 		netlink_kernel_release(g_nl_sk);
 		g_nl_sk = NULL;

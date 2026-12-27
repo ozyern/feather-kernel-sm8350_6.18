@@ -13,6 +13,7 @@
 #include <linux/bits.h>
 #include <linux/of.h>
 
+#include <drm/oplus_panel.h>
 #include <drm/drm_atomic.h>
 #include <drm/drm_blend.h>
 #include <drm/drm_crtc.h>
@@ -956,6 +957,7 @@ static void dpu_crtc_atomic_flush(struct drm_crtc *crtc,
 	struct msm_drm_private *priv;
 	unsigned long flags;
 	struct dpu_crtc_state *cstate;
+	bool fp_spot = false;
 
 	if (!crtc->state->enable) {
 		DRM_DEBUG_ATOMIC("crtc%d -> enable %d, skip atomic_flush\n",
@@ -1001,7 +1003,11 @@ static void dpu_crtc_atomic_flush(struct drm_crtc *crtc,
 		if (dpu_crtc->smmu_state.transition_error)
 			dpu_plane_set_error(plane, true);
 		dpu_plane_flush(plane);
+		if (to_dpu_plane_state(plane->state)->martini_cust == MARTINI_LAYER_FP_PRESSED)
+			fp_spot = true;
 	}
+	if (!drm_crtc_index(crtc))
+		goodix_fp_spot_shown(fp_spot);
 
 	/* Kickoff will be scheduled by outer layer */
 }

@@ -39,6 +39,13 @@ static inline int oplus_panel_set_hbm(bool on)
 	return ret == -ENODEV ? amb670yf01_set_hbm(on) : ret;
 }
 
+/* The bright spot below the finger is, or is no longer, part of the picture. */
+#if IS_BUILTIN(CONFIG_OPLUS_GOODIX_OPTICAL_FP)
+void goodix_fp_spot_shown(bool shown);
+#else
+static inline void goodix_fp_spot_shown(bool shown) { }
+#endif
+
 /* 0 off, 1 doze, 2 on, 3 doze suspend */
 static inline int oplus_panel_set_power_status(int status)
 {

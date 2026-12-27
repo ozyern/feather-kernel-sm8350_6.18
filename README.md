@@ -9,9 +9,9 @@ Common Kernel `6.18.70`. The bootloader, vendor partition and ROM stay as they a
 Root comes from BakaSU.
 
 > [!NOTE]
-> Early release. The restarts when the phone went to sleep are fixed in our tests,
-> but this version has not been through days of normal use yet. If you need a phone
-> you can rely on today, use the
+> Early release with two known bugs, both in standby: it uses more battery than
+> 5.4, and Wi-Fi can drop. Details are in [Known bugs](#known-bugs). If you need a
+> phone you can rely on today, use the
 > [5.4 kernel](https://github.com/ozyern/feather-kernel-sm8350).
 
 ## For Sabrina
@@ -45,11 +45,21 @@ What runs today, checked on one OnePlus 9 Pro with BrinaOS 17.0.2.302.
 | 5 | **USB and adb** | Works |
 | 6 | **Wi-Fi** | Works |
 | 7 | **Audio, cameras, video, sensors** | Drivers in place, more testing needed |
-| 8 | **Calls, mobile data, GPS** | Not tested |
-| 9 | **Fingerprint** | Not tested, the test phone has a third-party display |
-| 10 | **Sleep** | Works in short tests, long standby not measured yet |
+| 8 | **Calls, mobile data, GPS** | Work, confirmed by a tester |
+| 9 | **Fingerprint** | Driver in place, unlocking not confirmed yet. Needs the original display |
+| 10 | **Sleep** | Sleeps and wakes, but does not reach deep sleep yet |
 | 11 | **Low battery protection** | In place, not tested on an empty battery |
-| 12 | **Custom charging limit** | Not supported yet |
+| 12 | **Custom charging limit** | Works with the ColorOS setting |
+
+## Known bugs
+
+- **Standby uses more battery than on 5.4.** The processor sleeps, but the chip
+  does not reach its deepest sleep state.
+- **Wi-Fi can disconnect in standby.** It reconnects shortly after the phone wakes
+  up. Until then, messages that arrive over Wi-Fi can be late.
+
+Root needs the BakaSU app v1.0.0 or newer. Older versions of the app do not get
+root on this kernel.
 
 ## Devices
 

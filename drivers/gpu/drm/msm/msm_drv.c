@@ -296,6 +296,7 @@ static void msm_postclose(struct drm_device *dev, struct drm_file *file)
 		msm_context_set_sysprof(ctx, priv->gpu, 0);
 
 	context_close(ctx);
+	msm_fbdev_drop_splash(dev);
 }
 
 /*

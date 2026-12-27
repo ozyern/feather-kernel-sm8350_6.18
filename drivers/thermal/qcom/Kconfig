@@ -21,6 +21,15 @@ config QCOM_SPMI_ADC_TM5
 	  Thermal client sets threshold temperature for both warm and cool and
 	  gets updated when a threshold is reached.
 
+config QCOM_SPMI_BCL
+	tristate "Qualcomm SPMI PMIC battery current limiting"
+	depends on OF && SPMI
+	select REGMAP_SPMI
+	help
+	  This enables the battery alarms of Qualcomm PMICs as thermal sensors.
+	  They allow to slow down the CPU and GPU when the battery voltage
+	  drops under load, before the device turns off.
+
 config QCOM_SPMI_TEMP_ALARM
 	tristate "Qualcomm SPMI PMIC Temperature Alarm"
 	depends on OF && SPMI && IIO

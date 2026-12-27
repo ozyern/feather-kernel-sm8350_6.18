@@ -1,0 +1,14 @@
+--- a/kernel/runtime/ksud_integration.c
++++ b/kernel/runtime/ksud_integration.c
+@@ -96,6 +96,11 @@
+     "	stop vendor.dataqti\n"
+     "\n"
+ 
++    /* The charger service runs as system and stops charging at the limit. */
++    "on property:sys.boot_completed=1\n"
++    "	chown system system /sys/class/oplus_chg/battery/mmi_charging_enable\n"
++    "\n"
++
+     "\n";
+ // clang-format on
+ 

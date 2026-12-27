@@ -31,12 +31,20 @@
 #include <drm/oplus_panel.h>
 
 #include <video/mipi_display.h>
+#include <drm/display/martini_dsi.h>
 #include "martini-ssc-lcd.h"
+#include "panel-samsung-amb670yf01-bl.h"
 
 #define AMB670YF01_DCS_WRITE_PPS	0x9e
 
-/* Levels above this need the high brightness bits in the control register. */
+/* Levels above HBM_BASE need the high brightness bits in the control register. */
 #define AMB670YF01_NORMAL_MAX		2047
+#define AMB670YF01_HBM_BASE		2749
+/* The first panel revisions cannot do high brightness. */
+#define AMB670YF01_ID2_NO_HBM		2
+/* Panels since this revision enter always-on mode without register 0x49. */
+#define AMB670YF01_ID2_PVT		5
+#define AMB670YF01_DCS_READ_ID2		0xdb
 #define AMB670YF01_CTRL_NORMAL		0x20
 #define AMB670YF01_CTRL_HBM		0xe0
 
@@ -158,6 +166,16 @@ static const struct amb670yf01_cmd amb670yf01_wqhd_cmds[] = {
 
 /* The parts of the stock timing switch that depend on the refresh rate. */
 #define AMB670YF01_REFRESH_CMDS(freq, sync, te) \
+	/* leave the mode in which the panel lowers the rate by itself */ \
+	{ 0x39,   0,  3, { 0xf0, 0x5a, 0x5a } }, \
+	{ 0x39,   0,  3, { 0xfc, 0x5a, 0x5a } }, \
+	{ 0x15,   0,  2, { 0xb9, 0x00 } }, \
+	{ 0x39,   0,  4, { 0xb0, 0x00, 0x02, 0x60 } }, \
+	{ 0x15,   0,  2, { 0x60, 0x00 } }, \
+	{ 0x39,   0,  3, { 0xf2, 0x00, 0x01 } }, \
+	{ 0x15,   0,  2, { 0xf7, 0x0f } }, \
+	{ 0x39,   0,  3, { 0xfc, 0xa5, 0xa5 } }, \
+	{ 0x39,   0,  3, { 0xf0, 0xa5, 0xa5 } }, \
 	{ 0x39,   0,  3, { 0xf0, 0x5a, 0x5a } }, \
 	{ 0x39,   0,  4, { 0xb0, 0x00, 0x22, 0xb9 } }, \
 	{ 0x39,   0,  3, { 0xb9, 0xa1, 0xb1 } }, \
@@ -245,6 +263,22 @@ static const struct amb670yf01_cmd amb670yf01_nolp_cmds[] = {
 	{ 0x05,   0,  1, { 0x29 } },
 };
 
+static const struct amb670yf01_cmd amb670yf01_lp1_pvt_cmds[] = {
+	{ 0x05,   9,  1, { 0x28 } },
+	{ 0x39,   0,  3, { 0xf0, 0x5a, 0x5a } },
+	{ 0x15,   0,  2, { 0x53, 0x24 } },
+	{ 0x39,   9,  3, { 0xf0, 0xa5, 0xa5 } },
+	{ 0x05,   0,  1, { 0x29 } },
+};
+
+static const struct amb670yf01_cmd amb670yf01_nolp_pvt_cmds[] = {
+	{ 0x05,   9,  1, { 0x28 } },
+	{ 0x39,   0,  3, { 0xf0, 0x5a, 0x5a } },
+	{ 0x15,   0,  2, { 0x53, 0x28 } },
+	{ 0x39,   9,  3, { 0xf0, 0xa5, 0xa5 } },
+	{ 0x05,   0,  1, { 0x29 } },
+};
+
 static const struct regulator_bulk_data amb670yf01_supplies[] = {
 	{ .supply = "vddio" },
 	{ .supply = "vdd" },
@@ -272,6 +306,8 @@ struct amb670yf01 {
 	bool in_aod;
 	bool refresh_120hz;
 	bool wqhd;
+	/* panel revision, negative if unknown */
+	int id2;
 };
 
 static inline struct amb670yf01 *to_amb670yf01(struct drm_panel *panel)
@@ -401,14 +437,80 @@ static int amb670yf01_send_table(struct mipi_dsi_device *dsi,
 	return 0;
 }
 
+/*
+ * Send a table to a panel that is showing an image. Like in the vendor kernel,
+ * the commands up to a wait go out in one transfer between two frames. Sent one
+ * by one they spread over several frames, which are then scanned out with half
+ * of the new settings and flicker.
+ */
+static int amb670yf01_send_live(struct mipi_dsi_device *dsi,
+				const struct amb670yf01_cmd *cmds, int count)
+{
+	struct mipi_dsi_msg msgs[40];
+	int i, n = 0, ret;
+
+	for (i = 0; i < count; i++) {
+		msgs[n++] = (struct mipi_dsi_msg) {
+			.channel = dsi->channel,
+			.type = cmds[i].type,
+			.flags = MIPI_DSI_MSG_USE_LPM,
+			.tx_buf = cmds[i].data,
+			.tx_len = cmds[i].len,
+		};
+		if (i != count - 1 && !cmds[i].wait_ms && n < ARRAY_SIZE(msgs))
+			continue;
+
+		ret = msm_dsi_martini_transfer_lp_group(dsi->host, msgs, n);
+		if (ret == -EOPNOTSUPP || ret == -ENODEV) {
+			/* No frames to protect, for example while starting up. */
+			int j;
+
+			for (j = 0, ret = 0; j < n && !ret; j++)
+				ret = amb670yf01_send(dsi, msgs[j].type, msgs[j].tx_buf,
+						      msgs[j].tx_len);
+		}
+		if (ret) {
+			static const u8 lock[] = { 0xf0, 0xa5, 0xa5 };
+
+			dev_err_ratelimited(&dsi->dev, "group %#x failed: %d\n",
+					    cmds[i].data[0], ret);
+			/* Do not leave the vendor registers unlocked. */
+			amb670yf01_send(dsi, MIPI_DSI_DCS_LONG_WRITE, lock, sizeof(lock));
+			return ret;
+		}
+		n = 0;
+		if (cmds[i].wait_ms)
+			msleep(cmds[i].wait_ms);
+	}
+
+	return 0;
+}
+
+#define amb670yf01_live(ctx, table) \
+	amb670yf01_send_live((ctx)->dsi, table, ARRAY_SIZE(table))
+
 static int amb670yf01_apply_refresh(struct amb670yf01 *ctx)
 {
-	if (ctx->refresh_120hz)
-		return amb670yf01_send_table(ctx->dsi, amb670yf01_120hz_cmds,
-					     ARRAY_SIZE(amb670yf01_120hz_cmds));
+	return ctx->refresh_120hz ? amb670yf01_live(ctx, amb670yf01_120hz_cmds) :
+				    amb670yf01_live(ctx, amb670yf01_60hz_cmds);
+}
 
-	return amb670yf01_send_table(ctx->dsi, amb670yf01_60hz_cmds,
-				     ARRAY_SIZE(amb670yf01_60hz_cmds));
+/* Phones on sale have late panels, so that is the guess if reading fails. */
+static bool amb670yf01_is_pvt(struct amb670yf01 *ctx)
+{
+	return ctx->id2 < 0 || ctx->id2 >= AMB670YF01_ID2_PVT;
+}
+
+static int amb670yf01_enter_aod(struct amb670yf01 *ctx)
+{
+	return amb670yf01_is_pvt(ctx) ? amb670yf01_live(ctx, amb670yf01_lp1_pvt_cmds) :
+					amb670yf01_live(ctx, amb670yf01_lp1_cmds);
+}
+
+static int amb670yf01_exit_aod(struct amb670yf01 *ctx)
+{
+	return amb670yf01_is_pvt(ctx) ? amb670yf01_live(ctx, amb670yf01_nolp_pvt_cmds) :
+					amb670yf01_live(ctx, amb670yf01_nolp_cmds);
 }
 
 static int amb670yf01_init_panel(struct amb670yf01 *ctx)
@@ -446,7 +548,10 @@ static int amb670yf01_init_panel(struct amb670yf01 *ctx)
 		return ret;
 
 	/* The initial sequence selects 60 Hz. */
-	return READ_ONCE(ctx->refresh_120hz) ? amb670yf01_apply_refresh(ctx) : 0;
+	if (!READ_ONCE(ctx->refresh_120hz))
+		return 0;
+	return amb670yf01_send_table(dsi, amb670yf01_120hz_cmds,
+				     ARRAY_SIZE(amb670yf01_120hz_cmds));
 }
 
 static int amb670yf01_prepare(struct drm_panel *panel)
@@ -617,22 +722,39 @@ static const struct drm_panel_funcs amb670yf01_panel_funcs = {
 
 static int amb670yf01_write_brightness(struct amb670yf01 *ctx, u16 level)
 {
-	bool hbm = level > AMB670YF01_NORMAL_MAX;
+	bool hbm = level > AMB670YF01_HBM_BASE;
+	struct amb670yf01_cmd cmds[2] = {
+		{ 0x15, 0, 2, { MIPI_DCS_WRITE_CONTROL_DISPLAY } },
+		{ 0x39, 0, 3, { MIPI_DCS_SET_DISPLAY_BRIGHTNESS } },
+	};
+	u16 value;
 	int ret;
 
-	if (hbm != ctx->hbm) {
-		u8 ctrl = hbm ? AMB670YF01_CTRL_HBM : AMB670YF01_CTRL_NORMAL;
-
-		ret = mipi_dsi_dcs_write(ctx->dsi, MIPI_DCS_WRITE_CONTROL_DISPLAY,
-					 &ctrl, sizeof(ctrl));
-		if (ret < 0)
-			return ret;
-		ctx->hbm = hbm;
+	if (hbm && ctx->id2 >= 0 && ctx->id2 <= AMB670YF01_ID2_NO_HBM) {
+		hbm = false;
+		level = AMB670YF01_HBM_BASE;
 	}
 
-	ret = mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, level);
+	if (hbm)
+		value = amb670yf01_bl_800nit[min_t(size_t, level - AMB670YF01_HBM_BASE,
+						   ARRAY_SIZE(amb670yf01_bl_800nit) - 1)];
+	else if (level > AMB670YF01_NORMAL_MAX)
+		value = amb670yf01_bl_600nit[level - AMB670YF01_NORMAL_MAX];
+	else
+		value = amb670yf01_bl_normal[level];
+
+	cmds[0].data[1] = hbm ? AMB670YF01_CTRL_HBM : AMB670YF01_CTRL_NORMAL;
+	cmds[1].data[1] = value >> 8;
+	cmds[1].data[2] = value & 0xff;
+
+	/* The curve and the level on it have to change in the same frame. */
+	if (hbm != ctx->hbm)
+		ret = amb670yf01_send_live(ctx->dsi, cmds, 2);
+	else
+		ret = amb670yf01_send_live(ctx->dsi, &cmds[1], 1);
 	if (ret)
 		return ret;
+	ctx->hbm = hbm;
 	martini_lcd_brightness_changed(level);
 	return 0;
 }
@@ -663,6 +785,15 @@ static int amb670yf01_bl_update_status(struct backlight_device *bl)
 			goto out;
 		ctx->display_on = true;
 		martini_lcd_power_status(2);
+		if (ctx->id2 == -1) {
+			u8 id2;
+
+			/* Try once, a panel that does not answer never will. */
+			ctx->id2 = -2;
+			if (mipi_dsi_dcs_read(dsi, AMB670YF01_DCS_READ_ID2, &id2, 1) == 1)
+				ctx->id2 = id2;
+			dev_info(&dsi->dev, "panel revision %d\n", ctx->id2);
+		}
 		dev_info(&dsi->dev, "display on, brightness %u\n", level);
 	}
 out:
@@ -769,19 +900,15 @@ int amb670yf01_set_hbm(bool on)
 
 	if (on) {
 		if (ctx->in_aod)
-			ret = amb670yf01_send_table(ctx->dsi, amb670yf01_nolp_cmds,
-						    ARRAY_SIZE(amb670yf01_nolp_cmds));
+			ret = amb670yf01_exit_aod(ctx);
 		if (!ret)
-			ret = amb670yf01_send_table(ctx->dsi, amb670yf01_fod_on_cmds,
-						    ARRAY_SIZE(amb670yf01_fod_on_cmds));
+			ret = amb670yf01_live(ctx, amb670yf01_fod_on_cmds);
 	} else {
-		ret = amb670yf01_send_table(ctx->dsi, amb670yf01_fod_off_cmds,
-					    ARRAY_SIZE(amb670yf01_fod_off_cmds));
+		ret = amb670yf01_live(ctx, amb670yf01_fod_off_cmds);
 		if (!ret)
 			ret = amb670yf01_restore_brightness(ctx);
 		if (!ret && ctx->in_aod)
-			ret = amb670yf01_send_table(ctx->dsi, amb670yf01_lp1_cmds,
-						    ARRAY_SIZE(amb670yf01_lp1_cmds));
+			ret = amb670yf01_enter_aod(ctx);
 	}
 	if (!ret)
 		ctx->fod_hbm = on;
@@ -807,13 +934,11 @@ int amb670yf01_set_power_status(int status)
 			/* Applied when the fingerprint light goes out. */
 			ctx->in_aod = aod;
 		} else if (aod) {
-			ret = amb670yf01_send_table(ctx->dsi, amb670yf01_lp1_cmds,
-						    ARRAY_SIZE(amb670yf01_lp1_cmds));
+			ret = amb670yf01_enter_aod(ctx);
 			if (!ret)
 				ctx->in_aod = true;
 		} else {
-			ret = amb670yf01_send_table(ctx->dsi, amb670yf01_nolp_cmds,
-						    ARRAY_SIZE(amb670yf01_nolp_cmds));
+			ret = amb670yf01_exit_aod(ctx);
 			if (!ret) {
 				ctx->in_aod = false;
 				ret = amb670yf01_apply_refresh(ctx);
@@ -889,6 +1014,7 @@ static int amb670yf01_probe(struct mipi_dsi_device *dsi)
 
 	ctx->dsi = dsi;
 	ctx->refresh_120hz = true;
+	ctx->id2 = -1;
 	spin_lock_init(&ctx->pulse_lock);
 	mutex_init(&ctx->lock);
 	mipi_dsi_set_drvdata(dsi, ctx);

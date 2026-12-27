@@ -1128,6 +1128,8 @@ static struct qcom_icc_node qns_pcie = {
 	.id = SM8350_SLAVE_MEM_NOC_PCIE_SNOC,
 	.channels = 1,
 	.buswidth = 8,
+	.num_links = 1,
+	.links = { SM8350_MASTER_GEM_NOC_PCIE_SNOC },
 };
 
 static struct qcom_icc_node srvc_even_gemnoc = {

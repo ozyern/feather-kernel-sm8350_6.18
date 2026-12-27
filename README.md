@@ -1,116 +1,118 @@
-<p align="center">
-  <img src="feather/art/banner.svg" alt="Feather Kernel, Linux 6.18 for the OnePlus 9 Pro" width="100%">
-</p>
+<img src="feather/art/banner.svg" alt="Feather, Linux 6.18 for the OnePlus 9 Pro" width="100%">
 
-# Feather Kernel SM8350 (Lahaina) Linux 6.18 💋
+# Feather Kernel SM8350, Linux 6.18
 
-**Light on its feet, short n' sweet.** Android Common Kernel `6.18.70`
-(`android17-6.18`) for the OnePlus 9 Pro (Snapdragon 888), with mainline-first
-SoC drivers, Rust, BakaSU root and SELinux support. Named like the song, built
-to feel like one.
+*Named after the Sabrina Carpenter song, and trying to live up to it.*
+
+Feather moves the OnePlus 9 Pro from the Linux 5.4 it shipped with to Android
+Common Kernel `6.18.70`. The bootloader, vendor partition and ROM stay as they are.
+Root comes from BakaSU.
 
 > [!WARNING]
-> **Still in rehearsal, not for daily use.** The phone can freeze or restart
-> when it goes to sleep, most often with Wi-Fi on. Please, please, please keep a
-> backup of your `boot` partition, and use the
-> [5.4 kernel](https://github.com/ozyern/feather-kernel-sm8350) until this
-> notice is gone.
+> Not ready for daily use. The phone can freeze or restart when it goes to
+> sleep, most often with Wi-Fi on. Until that is fixed, use the
+> [5.4 kernel](https://github.com/ozyern/feather-kernel-sm8350).
 
-*Unofficial fan project, inspired by Sabrina Carpenter. Not affiliated with or
-endorsed by her, OnePlus or Qualcomm.*
+## For Sabrina
 
-## 🎀 The Tour Crew (Architecture)
+This kernel is named after a song. **"Feather"**, from
+**Sabrina Carpenter**'s *emails i can't send fwd:*, is about how light you feel
+once you let go of what was weighing you down. That is a good brief for a pop
+song and a better one for a kernel, so it became the name and then the rule: if
+something slows the phone down and nobody would miss it, it goes.
 
-One `Image` carries everything and keeps the stock bootloader and the ColorOS
-vendor partition happy:
+The colours, the section names and the general attitude are hers too. If you
+only take one thing from this page, make it the music:
 
-1. **The headliner: core kernel** (`arch/`, `drivers/`, `fs/`, `net/`, `sound/`):
-   mainline SM8350 clocks, interconnects, DRM/DPU display and `ath11k` Wi-Fi,
-   next to the KGSL GPU driver and the bridges Android's vendor services expect.
-2. **The costume change: embedded device trees**
-   (`arch/arm64/kernel/sm8350-dtb-table.inc`): the bootloader hands over the
-   stock 5.4 device tree, and the kernel swaps in the 6.18 one for the board it
-   finds itself on.
-3. **The setlist: board files** (`arch/arm64/boot/dts/qcom/`):
-   - `sm8350-oneplus-martini.dts`: the shared base, from the OnePlus 9RT.
-   - `sm8350-oneplus-lemonadep.dts`: what is different on the OnePlus 9 Pro.
-   - `sm8350-oneplus-lemonadep-camera.dtsi` and `-sensors.dtsi`: its cameras and sensors.
-4. **Backing vocals: vendor drivers** (`techpack/camera`, `techpack/video`):
-   the camera and hardware video drivers the stock apps talk to, built in.
-5. **Backstage: `feather/`**: the build script, the AnyKernel3 package and the
-   boot image repacker. Options live in `arch/arm64/configs/feather_618.fragment`.
+- [*emails i can't send fwd:*](https://en.wikipedia.org/wiki/Emails_I_Can%27t_Send), the home of "Feather"
+- [*Short n' Sweet*](https://en.wikipedia.org/wiki/Short_n%27_Sweet), whose name is on the build section below
+- [sabrinacarpenter.com](https://www.sabrinacarpenter.com), for everything else
 
-## 💌 On the Guest List (Supported Devices)
+Feather is a fan project. Sabrina Carpenter and her team have nothing to do with
+it and do not endorse it.
 
-| Device | Codename | Project ID | Device tree | Status |
-|---|---|---|---|---|
-| OnePlus 9 Pro | `lemonadep` | `19815` | `sm8350-oneplus-lemonadep.dts` | In testing on BrinaOS 17.0.2.302 |
-| OnePlus 9RT | `martini` | `20820` | `sm8350-oneplus-martini.dts` | Built in, not tested here |
+## Tracklist
 
-The OnePlus 9 (`lemonade`) is not on the list yet: it has no 6.18 device tree.
+What runs today, checked on one OnePlus 9 Pro with BrinaOS 17.0.2.302.
 
-## ☕ The Setlist (Subsystem Status)
+| | | |
+|---:|---|---|
+| 1 | **Boot and storage** | Works, with encryption |
+| 2 | **Display** | Works, 1440x3216 at up to 120 Hz |
+| 3 | **Touch** | Works |
+| 4 | **Haptics** | Works, O-Haptics included |
+| 5 | **USB and adb** | Works |
+| 6 | **Wi-Fi** | Works while the phone is awake |
+| 7 | **Audio, cameras, video, sensors** | Drivers in place, more testing needed |
+| 8 | **Calls, mobile data, GPS** | Not tested |
+| 9 | **Fingerprint** | Not tested, the test phone has a third-party display |
+| 10 | **Sleep** | Broken, see the warning above |
 
-| Track | Status | Notes |
-|---|---|---|
-| Boot and storage | 💖 Works | Embedded device trees, encrypted UFS storage |
-| Display | 💖 Works | AMB670YF01 panel at 1440x3216, up to 120 Hz |
-| Touch | 💖 Works | Synaptics S3908 |
-| Haptics | 💖 Works | AW8697, including O-Haptics |
-| USB and adb | 💖 Works | |
-| Wi-Fi | 🎤 In rehearsal | Works while awake, tied to the sleep freeze |
-| Sleep | 💔 Not yet | Can freeze or restart, and does not reach the deepest state |
-| Audio, cameras, video, sensors | 🎤 In rehearsal | Drivers in place, need more testing |
-| Calls, mobile data, GPS | 🤍 Not tested | |
-| Fingerprint | 🤍 Not tested | Our test phone has a third-party display |
+## Devices
 
-💖 works on the test phone · 🎤 needs more testing · 🤍 not tested · 💔 broken
+| Device | Codename | Project | |
+|---|---|---|---|
+| OnePlus 9 Pro | `lemonadep` | `19815` | In testing |
+| OnePlus 9RT | `martini` | `20820` | Builds, not tested here |
 
-## 💄 Short n' Sweet (Quick Start)
+The OnePlus 9 (`lemonade`) has no 6.18 device tree yet.
 
-You need LLVM/Clang (built with 21.1.8 here), Rust with its sources, `bindgen`,
+## Behind the scenes
+
+The bootloader still hands over the stock 5.4 device tree. Early in boot, Feather
+reads which board it is on and switches to its own 6.18 device tree, all of which
+are built into one `Image`.
+
+| Path | What lives there |
+|---|---|
+| `arch/arm64/boot/dts/qcom/sm8350-oneplus-*` | Device trees; `martini` is the shared base, `lemonadep` the 9 Pro on top |
+| `arch/arm64/configs/feather_618.fragment` | Every option Feather changes, with the reason |
+| `techpack/` | The camera and video drivers the stock apps expect |
+| `feather/` | Build, AnyKernel3 and boot image scripts |
+
+## Short n' Sweet: building it
+
+You need Clang and LLVM (21.1.8 is what we use), Rust with its sources, `bindgen`,
 `dtc`, `cpp` and Python 3.
 
 ```bash
-# KernelSU comes as a submodule
 git clone --recursive https://github.com/ozyern/feather-kernel-sm8350_6.18.git
 cd feather-kernel-sm8350_6.18
+export FEATHER_OUT=../out FEATHER_DIST=../dist
 
-# Build the Image with every board device tree inside
-FEATHER_OUT=../out feather/build.sh
-
-# Wrap it as an AnyKernel3 zip
-FEATHER_OUT=../out FEATHER_DIST=../dist feather/package.sh
-
-# Or also make a boot.img from your own stock one
-FEATHER_OUT=../out FEATHER_DIST=../dist feather/package.sh /path/to/stock-boot.img
+feather/build.sh                              # the Image
+feather/package.sh /path/to/stock-boot.img    # flashable zip and boot.img
 ```
 
-**Try it before you commit.** With an unlocked bootloader, this starts the kernel
-once and leaves the installed one alone:
+Try it without installing it. This starts Feather once, and the next restart
+brings your current kernel back:
 
 ```bash
 fastboot boot ../dist/<name>_boot.img
 ```
 
-## 🫶 Please Please Please (Reporting Bugs)
+Keep a copy of your own `boot` partition before you flash anything.
 
-Open an issue with your device, ROM version, whether the display is original,
-what you did and what happened. If the phone restarted by itself, say whether it
-was asleep and whether Wi-Fi was on.
+## Please Please Please: report bugs well
 
-## 🪶 Liner Notes (Credits)
+Tell us the device, the ROM version, whether the display is original, and what
+happened. If the phone restarted by itself, add whether it was asleep and whether
+Wi-Fi was on.
 
-| Project | Source | What it gave us |
-|---|---|---|
-| **Android Common Kernel** | [android.googlesource.com/kernel/common](https://android.googlesource.com/kernel/common) | The Linux 6.18 base |
-| **OnePlus 9RT (`martini`) 6.18** by one899 | [kernel](https://github.com/one899/android_kernel_oneplus_martini) · [modules and device tree](https://github.com/one899/android_kernel_modules_and_devicetree_oneplus_martini) | The SM8350 port this kernel is built on |
-| **SM8250 6.18 unified kernel** by toraidl | [android_kernel_oneplus_sm8250_6.18](https://github.com/toraidl/android_kernel_oneplus_sm8250_6.18) | The layout of this README |
-| **BakaSU / KernelSU** | [BakaSU](https://github.com/Baka-SU/BakaSU) · [KernelSU](https://github.com/tiann/KernelSU) | Root |
-| **AnyKernel3** by osm0sis | [AnyKernel3](https://github.com/osm0sis/AnyKernel3) | The flashable zip |
-| **OnePlus / OPLUS and Qualcomm** | GPL source releases | Vendor drivers for camera, video, haptics and more |
-| **Sabrina Carpenter** | | The mood, the name and the pink |
+## Liner notes
 
-Licensed under GPL-2.0, like the Linux kernel. See `COPYING`.
+**Inspiration:** Sabrina Carpenter, for "Feather" and everything around it.
 
-<p align="center"><i>made with espresso by <a href="https://github.com/ozyern">@ozyern</a> 💋</i></p>
+**Built on**
+
+- [Android Common Kernel](https://android.googlesource.com/kernel/common) 6.18
+- [OnePlus 9RT 6.18 kernel](https://github.com/one899/android_kernel_oneplus_martini)
+  and [its modules and device tree](https://github.com/one899/android_kernel_modules_and_devicetree_oneplus_martini)
+  by one899, the SM8350 port Feather started from
+- [BakaSU](https://github.com/Baka-SU/BakaSU) and [KernelSU](https://github.com/tiann/KernelSU) for root
+- [AnyKernel3](https://github.com/osm0sis/AnyKernel3) by osm0sis for the installer
+- The GPL sources of OnePlus, OPLUS and Qualcomm
+- [SM8250 6.18 kernel](https://github.com/toraidl/android_kernel_oneplus_sm8250_6.18)
+  by toraidl, whose README this one is modelled on
+
+**Written by** [@ozyern](https://github.com/ozyern). Licensed under GPL-2.0, see `COPYING`.

@@ -2804,6 +2804,12 @@ int ath11k_core_init(struct ath11k_base *ab)
 	dmi_id = dmi_first_match(ath11k_pm_quirk_table);
 	if (dmi_id)
 		ab->pm_policy = (kernel_ulong_t)dmi_id->driver_data;
+	else if (of_machine_is_compatible("oplus,sm8350"))
+		/*
+		 * Android expects Wi-Fi to stay associated and to wake the
+		 * phone. Keep the firmware running instead of powering it off.
+		 */
+		ab->pm_policy = ATH11K_PM_WOW;
 	else
 		ab->pm_policy = ATH11K_PM_DEFAULT;
 

@@ -1,182 +1,121 @@
-# How do I submit patches to Android Common Kernels
+<img src="feather/art/banner.svg" alt="Feather, Linux 6.18 for the OnePlus 9 Pro" width="100%">
 
-1. BEST: Make all of your changes to upstream Linux. If appropriate, backport to the stable releases.
-   These patches will be merged automatically in the corresponding common kernels. If the patch is already
-   in upstream Linux, post a backport of the patch that conforms to the patch requirements below.
+# Feather Kernel SM8350, Linux 6.18
 
-2. LESS GOOD: Develop your patches out-of-tree (from an upstream Linux point-of-view). Unless these are
-   fixing an Android-specific bug, these are very unlikely to be accepted unless they have been
-   coordinated with kernel-team@android.com. If you want to proceed, post a patch that conforms to the
-   patch requirements below.
+*Named after the Sabrina Carpenter song, and trying to live up to it.*
 
-# Common Kernel patch requirements
+Feather moves the OnePlus 9 Pro from the Linux 5.4 it shipped with to Android
+Common Kernel `6.18.70`. The bootloader, vendor partition and ROM stay as they are.
+Root comes from BakaSU.
 
-- All patches must conform to the Linux kernel coding standards and pass `script/checkpatch.pl`
-- Patches shall not break gki_defconfig or allmodconfig builds for arm, arm64, x86, x86_64 architectures
-(see  https://source.android.com/setup/build/building-kernels)
-- If the patch is not merged from an upstream branch, the subject must be tagged with the type of patch:
-`UPSTREAM:`, `BACKPORT:`, `FROMGIT:`, `FROMLIST:`, or `ANDROID:`.
-- All patches must have a `Change-Id:` tag (see https://gerrit-review.googlesource.com/Documentation/user-changeid.html)
-- If an Android bug has been assigned, there must be a `Bug:` tag.
-- All patches must have a `Signed-off-by:` tag by the author and the submitter
+> [!NOTE]
+> Early release. The restarts when the phone went to sleep are fixed in our tests,
+> but this version has not been through days of normal use yet. If you need a phone
+> you can rely on today, use the
+> [5.4 kernel](https://github.com/ozyern/feather-kernel-sm8350).
 
-Additional requirements are listed below based on patch type
+## For Sabrina
 
-## Requirements for backports from mainline Linux: `UPSTREAM:`, `BACKPORT:`
+This kernel is named after a song. **"Feather"**, from
+**Sabrina Carpenter**'s *emails i can't send fwd:*, is about how light you feel
+once you let go of what was weighing you down. That is a good brief for a pop
+song and a better one for a kernel, so it became the name and then the rule: if
+something slows the phone down and nobody would miss it, it goes.
 
-- If the patch is a cherry-pick from Linux mainline with no changes at all
-    - tag the patch subject with `UPSTREAM:`.
-    - add upstream commit information with a `(cherry-picked from ...)` line
-    - Example:
-        - if the upstream commit message is
-```
-        important patch from upstream
+The colours, the section names and the general attitude are hers too. If you
+only take one thing from this page, make it the music:
 
-        This is the detailed description of the important patch
+- [*emails i can't send fwd:*](https://en.wikipedia.org/wiki/Emails_I_Can%27t_Send), the home of "Feather"
+- [*Short n' Sweet*](https://en.wikipedia.org/wiki/Short_n%27_Sweet), whose name is on the build section below
+- [sabrinacarpenter.com](https://www.sabrinacarpenter.com), for everything else
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-```
-        - then Joe Smith would upload the patch for the common kernel as
-```
-        UPSTREAM: important patch from upstream
+Feather is a fan project. Sabrina Carpenter and her team have nothing to do with
+it and do not endorse it.
 
-        This is the detailed description of the important patch
+## Tracklist
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
+What runs today, checked on one OnePlus 9 Pro with BrinaOS 17.0.2.302.
 
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        (cherry-picked from c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
+| | | |
+|---:|---|---|
+| 1 | **Boot and storage** | Works, with encryption |
+| 2 | **Display** | Works, 1440x3216 at up to 120 Hz |
+| 3 | **Touch** | Works |
+| 4 | **Haptics** | Works, O-Haptics included |
+| 5 | **USB and adb** | Works |
+| 6 | **Wi-Fi** | Works |
+| 7 | **Audio, cameras, video, sensors** | Drivers in place, more testing needed |
+| 8 | **Calls, mobile data, GPS** | Not tested |
+| 9 | **Fingerprint** | Not tested, the test phone has a third-party display |
+| 10 | **Sleep** | Works in short tests, long standby not measured yet |
+| 11 | **Low battery protection** | In place, not tested on an empty battery |
+| 12 | **Custom charging limit** | Not supported yet |
 
-- If the patch requires any changes from the upstream version, tag the patch with `BACKPORT:`
-instead of `UPSTREAM:`.
-    - use the same tags as `UPSTREAM:`
-    - add comments about the changes under the `(cherry-picked from ...)` line
-    - Example:
-```
-        BACKPORT: important patch from upstream
+## Devices
 
-        This is the detailed description of the important patch
+| Device | Codename | Project | |
+|---|---|---|---|
+| OnePlus 9 Pro | `lemonadep` | `19815` | In testing |
+| OnePlus 9RT | `martini` | `20820` | Builds, not tested here |
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
+The OnePlus 9 (`lemonade`) has no 6.18 device tree yet.
 
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        (cherry-picked from c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
-        [ Resolved minor conflict in drivers/foo/bar.c ]
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
+## Behind the scenes
 
-## Requirements for other backports: `FROMGIT:`, `FROMLIST:`,
+The bootloader still hands over the stock 5.4 device tree. Early in boot, Feather
+reads which board it is on and switches to its own 6.18 device tree, all of which
+are built into one `Image`.
 
-- If the patch has been merged into an upstream maintainer tree, but has not yet
-been merged into Linux mainline
-    - tag the patch subject with `FROMGIT:`
-    - add info on where the patch came from as `(cherry picked from commit <sha1> <repo> <branch>)`. This
-must be a stable maintainer branch (not rebased, so don't use `linux-next` for example).
-    - if changes were required, use `BACKPORT: FROMGIT:`
-    - Example:
-        - if the commit message in the maintainer tree is
-```
-        important patch from upstream
+| Path | What lives there |
+|---|---|
+| `arch/arm64/boot/dts/qcom/sm8350-oneplus-*` | Device trees; `martini` is the shared base, `lemonadep` the 9 Pro on top |
+| `arch/arm64/configs/feather_618.fragment` | Every option Feather changes, with the reason |
+| `techpack/` | The camera and video drivers the stock apps expect |
+| `feather/` | Build, AnyKernel3 and boot image scripts |
 
-        This is the detailed description of the important patch
+## Short n' Sweet: building it
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-```
-        - then Joe Smith would upload the patch for the common kernel as
-```
-        FROMGIT: important patch from upstream
+You need Clang and LLVM (21.1.8 is what we use), Rust with its sources, `bindgen`,
+`dtc`, `cpp` and Python 3.
 
-        This is the detailed description of the important patch
+```bash
+git clone --recursive https://github.com/ozyern/feather-kernel-sm8350_6.18.git
+cd feather-kernel-sm8350_6.18
+export FEATHER_OUT=../out FEATHER_DIST=../dist
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        (cherry picked from commit 878a2fd9de10b03d11d2f622250285c7e63deace
-         https://git.kernel.org/pub/scm/linux/kernel/git/foo/bar.git test-branch)
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
+feather/build.sh                              # the Image
+feather/package.sh /path/to/stock-boot.img    # flashable zip and boot.img
 ```
 
+Try it without installing it. This starts Feather once, and the next restart
+brings your current kernel back:
 
-- If the patch has been submitted to LKML, but not accepted into any maintainer tree
-    - tag the patch subject with `FROMLIST:`
-    - add a `Link:` tag with a link to the submittal on lore.kernel.org
-    - if changes were required, use `BACKPORT: FROMLIST:`
-    - Example:
-```
-        FROMLIST: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        Link: https://lore.kernel.org/lkml/20190619171517.GA17557@someone.com/
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
+```bash
+fastboot boot ../dist/<name>_boot.img
 ```
 
-## Requirements for Android-specific patches: `ANDROID:`
+Keep a copy of your own `boot` partition before you flash anything.
 
-- If the patch is fixing a bug to Android-specific code
-    - tag the patch subject with `ANDROID:`
-    - add a `Fixes:` tag that cites the patch with the bug
-    - Example:
-```
-        ANDROID: fix android-specific bug in foobar.c
+## Please Please Please: report bugs well
 
-        This is the detailed description of the important fix
+Tell us the device, the ROM version, whether the display is original, and what
+happened. If the phone restarted by itself, add whether it was asleep and whether
+Wi-Fi was on.
 
-        Fixes: 1234abcd2468 ("foobar: add cool feature")
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
+## Liner notes
 
-- If the patch is a new feature
-    - tag the patch subject with `ANDROID:`
-    - add a `Bug:` tag with the Android bug (required for android-specific features)
+**Inspiration:** Sabrina Carpenter, for "Feather" and everything around it.
 
-# Vibrator driver for HHG device
-## How to merge the driver into kernel source tree
+**Built on**
 
- 1. Copy \${this_project}/drivers/hid/hid-aksys.c into \${your_kernel_root}/drivers/hid/
+- [Android Common Kernel](https://android.googlesource.com/kernel/common) 6.18
+- [OnePlus 9RT 6.18 kernel](https://github.com/one899/android_kernel_oneplus_martini)
+  and [its modules and device tree](https://github.com/one899/android_kernel_modules_and_devicetree_oneplus_martini)
+  by one899, the SM8350 port Feather started from
+- [BakaSU](https://github.com/Baka-SU/BakaSU) and [KernelSU](https://github.com/tiann/KernelSU) for root
+- [AnyKernel3](https://github.com/osm0sis/AnyKernel3) by osm0sis for the installer
+- The GPL sources of OnePlus, OPLUS and Qualcomm
+- [SM8250 6.18 kernel](https://github.com/toraidl/android_kernel_oneplus_sm8250_6.18)
+  by toraidl, whose README this one is modelled on
 
- 2. Compare and merge \${this_project}/drivers/hid/hid-ids.h into \${your_kernel_root}/drivers/hid/hid-ids.h :
- Add the following code before the last line of this file
-
-    ```c
-		#define USB_VENDER_ID_QUALCOMM  0x0a12
-		#define USB_VENDER_ID_TEMP_HHG_AKSY 0x1234
-		#define USB_PRODUCT_ID_AKSYS_HHG  0x1000
-    ```
-
- 3. Merge \${this_project}/drivers/hid/Kconfig into \${your_kernel_root}/drivers/hid/Kconfig :
-Add the following code before the last line of this file
-
-		config HID_AKSYS_QRD
-    		tristate "AKSys gamepad USB adapter support"
-    		depends on HID
-    		---help---
-    		Support for AKSys gamepad USB adapter
-
-    	config AKSYS_QRD_FF
-    		bool "AKSys gamepad USB adapter force feedback support"
-    		depends on HID_AKSYS_QRD
-    		select INPUT_FF_MEMLESS
-    		---help---
-    		Say Y here if you have a AKSys gamepad USB adapter and want to
-    		enable force feedback support for it.
-    		
- 4. Merge \${this_project}/drivers/hid/Makefile into \${your_kernel_root}/drivers/hid/Makefile :
- Add the following code at the end of this file
-
-		obj-$(CONFIG_HID_AKSYS_QRD)	+= hid-aksys.o
-		
- 5. Modify your kernel's default build configuration file. Add the following two lines:
-
-        CONFIG_HID_AKSYS_QRD=m
-        CONFIG_AKSYS_QRD_FF=y
+**Written by** [@ozyern](https://github.com/ozyern). Licensed under GPL-2.0, see `COPYING`.

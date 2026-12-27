@@ -86,5 +86,7 @@ obj-$(CONFIG_NFC_NQ) += nq-nci.o
 
 obj-$(CONFIG_OPLUS_GOODIX_OPTICAL_FP) += goodix_optical_fp.o
 
+obj-$(CONFIG_OPLUS_HAPTIC_AW8697) += aw8697/
+
 
 obj-$(CONFIG_I2C) += tri_state_key/

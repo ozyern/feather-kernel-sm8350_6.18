@@ -701,4 +701,11 @@ config OPLUS_GOODIX_OPTICAL_FP
 	help
 	  Support for Goodix G3S optical fingerprint (/dev/goodix_fp, /proc/fp_id).
 
+config OPLUS_HAPTIC_AW8697
+	bool "Awinic AW8697 linear resonant actuator haptic driver"
+	depends on I2C && LEDS_CLASS
+	help
+	  Support for the AW8697 haptic motor of OPLUS / OnePlus phones with
+	  AAC RichTap (/dev/awinic_haptic) and /sys/class/leds/vibrator.
+
 endmenu

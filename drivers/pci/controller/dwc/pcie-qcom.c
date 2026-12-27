@@ -15,6 +15,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/interconnect.h>
 #include <linux/interrupt.h>
+#include <linux/irq.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/kernel.h>
@@ -31,9 +32,11 @@
 #include <linux/phy/phy.h>
 #include <linux/regulator/consumer.h>
 #include <linux/reset.h>
+#include <linux/rpmsg.h>
 #include <linux/slab.h>
 #include <linux/types.h>
 #include <linux/units.h>
+#include <linux/unaligned.h>
 
 #include "../../pci.h"
 #include "../pci-host-common.h"
@@ -60,6 +63,7 @@
 #define PARF_INT_ALL_CLEAR			0x228
 #define PARF_INT_ALL_MASK			0x22c
 #define PARF_INT_PME				(BIT(16) | BIT(17))
+#define PARF_INT_L1SUB_TIMEOUT			BIT(9)
 #define PARF_SID_OFFSET				0x234
 #define PARF_BDF_TRANSLATE_CFG			0x24c
 #define PARF_DBI_BASE_ADDR_V2			0x350
@@ -296,6 +300,8 @@ struct qcom_pcie {
 	struct dentry *debugfs;
 	struct list_head ports;
 	bool suspended;
+	bool handed_over;
+	int wake_irq;
 	bool use_pm_opp;
 	int pme_irq;
 	u32 pme_saved_mask;
@@ -1892,9 +1898,21 @@ static irqreturn_t qcom_pcie_pme_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+int feather_w = 15;
+EXPORT_SYMBOL_GPL(feather_w);
+module_param(feather_w, int, 0644);
+
+static irqreturn_t qcom_pcie_wake_irq(int irq, void *data)
+{
+	pr_info("feather: WAKE# line\n");
+	pm_system_wakeup();
+	return IRQ_HANDLED;
+}
+
 static int qcom_pcie_setup_pme(struct platform_device *pdev, struct qcom_pcie *pcie)
 {
 	struct device *dev = &pdev->dev;
+	struct gpio_desc *wake;
 	int irq, ret;
 
 	if (!pcie_ports_disabled || !of_machine_is_compatible("oplus,sm8350") ||
@@ -1909,6 +1927,8 @@ static int qcom_pcie_setup_pme(struct platform_device *pdev, struct qcom_pcie *p
 	irq = platform_get_irq_byname(pdev, "global");
 	if (irq < 0)
 		return irq;
+	/* A lazy disable would still wake the system, see qcom_pcie_hand_over(). */
+	irq_set_status_flags(irq, IRQ_DISABLE_UNLAZY);
 	ret = devm_request_irq(dev, irq, qcom_pcie_pme_irq, IRQF_NO_AUTOEN,
 			       "martini-pcie-pme", pcie);
 	if (ret)
@@ -1917,6 +1937,20 @@ static int qcom_pcie_setup_pme(struct platform_device *pdev, struct qcom_pcie *p
 	if (ret)
 		return ret;
 	pcie->pme_irq = irq;
+
+	wake = devm_gpiod_get(dev, "wake", GPIOD_IN);
+	if (IS_ERR(wake))
+		return PTR_ERR(wake);
+	irq = gpiod_to_irq(wake);
+	if (irq < 0)
+		return irq;
+	/* Enabled late in suspend, see qcom_pcie_hand_over(). */
+	ret = devm_request_irq(dev, irq, qcom_pcie_wake_irq,
+			       IRQF_TRIGGER_FALLING | IRQF_NO_AUTOEN | IRQF_NO_SUSPEND,
+			       "pcie-wake", pcie);
+	if (ret)
+		return ret;
+	pcie->wake_irq = irq;
 	dev_info(dev, "Martini PCIe: in-band PME on IRQ %d\n", irq);
 	return 0;
 }
@@ -2222,6 +2256,263 @@ err_pm_runtime_put:
 	return ret;
 }
 
+/*
+ * The sm8350 can hand the WLAN link to a processor of the always-on side for
+ * system sleep. It keeps the link in L1.2 and wakes everything up when the
+ * endpoint needs it, so neither CX nor the XO has to stay on for the link. The
+ * WLAN firmware does not support taking the link down instead. The messages are
+ * those of the vendor kernel.
+ */
+#define PCIE_DRV_CMD_ENABLE		0xc0000000
+#define PCIE_DRV_CMD_DISABLE		0xc0000001
+#define PCIE_DRV_CMD_ENABLE_L1SS_SLEEP	0xc0000005
+#define PCIE_DRV_CMD_DISABLE_L1SS_SLEEP	0xc0000006
+#define PCIE_DRV_MSG_ACK		0xa
+#define PCIE_DRV_MSG_CMD		0xc
+#define PCIE_DRV_L1SS_TIMEOUT_MS	5
+#define PARF_CLKREQ_OVERRIDE		0x2b0
+#define PARF_CLKREQ_IN_ENABLE		BIT(1)
+#define PARF_CLKREQ_IN_VALUE		BIT(3)
+
+struct pcie_drv_hdr {
+	__le16 major_ver;
+	__le16 minor_ver;
+	__le16 msg_id;
+	__le16 seq;
+	__le16 reply_seq;
+	__le16 payload_size;
+	__le32 dev_id;
+	u8 reserved[8];
+} __packed;
+
+struct pcie_drv_msg {
+	struct pcie_drv_hdr hdr;
+	__le32 dword[4];
+} __packed;
+
+static struct {
+	struct mutex lock;
+	struct rpmsg_device *rpdev;
+	struct completion ack;
+	u16 seq;
+	u16 wait_seq;
+	u32 status;
+} pcie_drv = {
+	.lock = __MUTEX_INITIALIZER(pcie_drv.lock),
+	.ack = COMPLETION_INITIALIZER(pcie_drv.ack),
+};
+
+static int pcie_drv_send(u32 cmd, u32 arg)
+{
+	struct pcie_drv_msg msg = {
+		.hdr.major_ver = cpu_to_le16(1),
+		.hdr.msg_id = cpu_to_le16(PCIE_DRV_MSG_CMD),
+		.hdr.payload_size = cpu_to_le16(sizeof(msg.dword)),
+		.dword = { cpu_to_le32(cmd), 0, cpu_to_le32(arg) },
+	};
+	int ret = -ENODEV;
+
+	mutex_lock(&pcie_drv.lock);
+	if (!pcie_drv.rpdev)
+		goto out;
+
+	/* 0xffff is reserved */
+	if (++pcie_drv.seq == 0xffff)
+		pcie_drv.seq = 0;
+	msg.hdr.seq = cpu_to_le16(pcie_drv.seq);
+	WRITE_ONCE(pcie_drv.wait_seq, pcie_drv.seq);
+	reinit_completion(&pcie_drv.ack);
+
+	ret = rpmsg_trysend(pcie_drv.rpdev->ept, &msg, sizeof(msg));
+	if (!ret && !wait_for_completion_timeout(&pcie_drv.ack, msecs_to_jiffies(250)))
+		ret = -ETIMEDOUT;
+	if (!ret && pcie_drv.status)
+		ret = -EREMOTEIO;
+	if (ret)
+		pr_warn("pcie_drv: command %#x failed: %d (status %#x)\n", cmd,
+			ret, pcie_drv.status);
+out:
+	mutex_unlock(&pcie_drv.lock);
+	return ret;
+}
+
+static int pcie_drv_cb(struct rpmsg_device *rpdev, void *data, int len,
+		       void *priv, u32 src)
+{
+	struct pcie_drv_hdr *hdr = data;
+
+	if (len < sizeof(*hdr) + sizeof(__le32) ||
+	    le16_to_cpu(hdr->msg_id) != PCIE_DRV_MSG_ACK ||
+	    le16_to_cpu(hdr->reply_seq) != READ_ONCE(pcie_drv.wait_seq))
+		return 0;
+
+	pcie_drv.status = get_unaligned_le32(hdr + 1);
+	complete(&pcie_drv.ack);
+	return 0;
+}
+
+static int pcie_drv_probe(struct rpmsg_device *rpdev)
+{
+	mutex_lock(&pcie_drv.lock);
+	pcie_drv.rpdev = rpdev;
+	mutex_unlock(&pcie_drv.lock);
+	dev_info(&rpdev->dev, "PCIe link handover available\n");
+	return 0;
+}
+
+static void pcie_drv_remove(struct rpmsg_device *rpdev)
+{
+	mutex_lock(&pcie_drv.lock);
+	pcie_drv.rpdev = NULL;
+	mutex_unlock(&pcie_drv.lock);
+}
+
+static const struct rpmsg_device_id pcie_drv_ids[] = {
+	{ .name = "pcie_drv" },
+	{ }
+};
+
+static struct rpmsg_driver pcie_drv_driver = {
+	.probe = pcie_drv_probe,
+	.remove = pcie_drv_remove,
+	.callback = pcie_drv_cb,
+	.id_table = pcie_drv_ids,
+	.drv.name = "qcom-pcie-drv",
+};
+
+/* Only for the WLAN chip left in D0, on a gen 2 link that can enter L1.2. */
+static bool qcom_pcie_can_hand_over(struct qcom_pcie *pcie)
+{
+	struct pci_dev *port, *ep = NULL;
+	u32 l1ss = 0;
+	u16 lnksta = 0;
+	bool ok = false;
+
+	if (!pcie->pme_armed || !READ_ONCE(pcie_drv.rpdev))
+		return false;
+
+	port = pci_get_slot(pcie->pci->pp.bridge->bus, PCI_DEVFN(0, 0));
+	if (port && port->subordinate)
+		ep = pci_get_slot(port->subordinate, PCI_DEVFN(0, 0));
+	if (ep && ep->vendor == PCI_VENDOR_ID_QCOM && ep->device == 0x1103 &&
+	    ep->current_state == PCI_D0 && port->l1ss) {
+		pci_read_config_dword(port, port->l1ss + PCI_L1SS_CTL1, &l1ss);
+		pcie_capability_read_word(port, PCI_EXP_LNKSTA, &lnksta);
+		ok = (l1ss & PCI_L1SS_CTL1_ASPM_L1_2) &&
+		     (lnksta & PCI_EXP_LNKSTA_CLS) <= PCI_EXP_LNKSTA_CLS_5_0GB;
+	}
+	dev_info_once(pcie->pci->dev, "handover %s: L1SS %#x, link %#x\n",
+		      ok ? "possible" : "not possible", l1ss, lnksta);
+	pci_dev_put(ep);
+	pci_dev_put(port);
+	return ok;
+}
+
+/* Wake capability of CLKREQ# (GPIO 95) in the TLMM, bit 15 of the stock wake_reg */
+static void feather_clkreq(bool on)
+{
+	void __iomem *r = ioremap(0xf1cb010, 4);
+	u32 v;
+
+	if (!r)
+		return;
+	v = readl(r);
+	pr_info("feather: clkreq wake %#x -> %d\n", v, on);
+	writel(on ? v | BIT(15) : v & ~BIT(15), r);
+	iounmap(r);
+}
+
+static int qcom_pcie_hand_over(struct qcom_pcie *pcie)
+{
+	struct qcom_pcie_resources_2_7_0 *res = &pcie->res.v2_7_0;
+	struct qcom_pcie_port *port;
+	int ret;
+
+	pr_info("feather: link before handover: pm %#x ltssm %#x\n",
+		readl(pcie->parf + 0x24), readl(pcie->parf + PARF_LTSSM));
+	ret = pcie_drv_send(PCIE_DRV_CMD_ENABLE, 0);
+	if (ret)
+		return ret;
+
+	/*
+	 * The other processor drops its own votes on the L1SS timeout. The
+	 * interrupt line is shared, keep our side of it quiet.
+	 */
+	disable_irq_nosync(pcie->pme_irq);
+	pr_info("feather: sys_ctrl %#x mask %#x status %#x timer %#x\n",
+		readl(pcie->parf + PARF_SYS_CTRL), readl(pcie->parf + PARF_INT_ALL_MASK),
+		readl(pcie->parf + PARF_INT_ALL_STATUS), readl(pcie->parf + 0x180));
+	writel(PARF_INT_L1SUB_TIMEOUT, pcie->parf + PARF_INT_ALL_MASK);
+	readl(pcie->parf + PARF_INT_ALL_MASK);
+
+	pcie->handed_over = true;
+	if (feather_w & 1)
+		dw_pcie_hold_msi(&pcie->pci->pp, true);
+	if (feather_w & 4)
+		feather_clkreq(true);
+	if (pcie->wake_irq && (feather_w & 2)) {
+		enable_irq_wake(pcie->wake_irq);
+		enable_irq(pcie->wake_irq);
+	}
+	list_for_each_entry(port, &pcie->ports, list)
+		phy_set_mode_ext(port->phy, PHY_MODE_PCIE, PHY_MODE_PCIE_HANDOVER);
+	clk_bulk_disable_unprepare(res->num_clks, res->clks);
+	regulator_bulk_disable(ARRAY_SIZE(res->supplies), res->supplies);
+	icc_set_bw(pcie->icc_mem, 0, 0);
+	pcie_drv_send(PCIE_DRV_CMD_ENABLE_L1SS_SLEEP, PCIE_DRV_L1SS_TIMEOUT_MS);
+	return 0;
+}
+
+static int qcom_pcie_take_back(struct qcom_pcie *pcie)
+{
+	struct qcom_pcie_resources_2_7_0 *res = &pcie->res.v2_7_0;
+	struct qcom_pcie_port *port;
+	int ret;
+	u32 val;
+
+	pcie_drv_send(PCIE_DRV_CMD_DISABLE_L1SS_SLEEP, 0);
+
+	ret = regulator_bulk_enable(ARRAY_SIZE(res->supplies), res->supplies);
+	if (ret)
+		return ret;
+	icc_set_bw(pcie->icc_mem, 0, QCOM_PCIE_LINK_SPEED_TO_BW(2));
+	ret = clk_bulk_prepare_enable(res->num_clks, res->clks);
+	if (ret)
+		return ret;
+	list_for_each_entry(port, &pcie->ports, list) {
+		ret = phy_set_mode_ext(port->phy, PHY_MODE_PCIE, PHY_MODE_PCIE_TAKE_BACK);
+		if (ret)
+			return ret;
+	}
+
+	val = readl(pcie->parf + PARF_CLKREQ_OVERRIDE);
+	pr_info("feather: link after handover: pm %#x ltssm %#x override %#x\n",
+		readl(pcie->parf + 0x24), readl(pcie->parf + PARF_LTSSM), val);
+	if (val & PARF_CLKREQ_IN_ENABLE) {
+		val &= ~PARF_CLKREQ_IN_ENABLE;
+		writel(val, pcie->parf + PARF_CLKREQ_OVERRIDE);
+		writel(val & ~PARF_CLKREQ_IN_VALUE, pcie->parf + PARF_CLKREQ_OVERRIDE);
+	}
+
+	pcie_drv_send(PCIE_DRV_CMD_DISABLE, 0);
+	pr_info("feather: after: mask %#x status %#x timer %#x\n",
+		readl(pcie->parf + PARF_INT_ALL_MASK),
+		readl(pcie->parf + PARF_INT_ALL_STATUS), readl(pcie->parf + 0x180));
+	writel(0, pcie->parf + PARF_INT_ALL_MASK);
+	writel(PARF_INT_L1SUB_TIMEOUT, pcie->parf + PARF_INT_ALL_CLEAR);
+	readl(pcie->parf + PARF_INT_ALL_MASK);
+	enable_irq(pcie->pme_irq);
+	pcie->handed_over = false;
+	if (pcie->wake_irq && (feather_w & 2)) {
+		disable_irq_nosync(pcie->wake_irq);
+		disable_irq_wake(pcie->wake_irq);
+	}
+	if (feather_w & 4)
+		feather_clkreq(false);
+	dw_pcie_hold_msi(&pcie->pci->pp, false);
+	return 0;
+}
+
 static int qcom_pcie_suspend_noirq(struct device *dev)
 {
 	struct qcom_pcie *pcie;
@@ -2263,6 +2554,9 @@ static int qcom_pcie_suspend_noirq(struct device *dev)
 	if (!dw_pcie_link_up(pcie->pci)) {
 		qcom_pcie_host_deinit(&pcie->pci->pp);
 		pcie->suspended = true;
+	} else if (qcom_pcie_can_hand_over(pcie) && !qcom_pcie_hand_over(pcie)) {
+		/* WAKE# is a GPIO, the power domain may go off. */
+		device_set_out_band_wakeup(dev);
 	} else {
 		device_set_wakeup_path(dev);
 		qcom_pcie_arm_wlan_pme(pcie);
@@ -2298,6 +2592,14 @@ static int qcom_pcie_resume_noirq(struct device *dev)
 		ret = icc_enable(pcie->icc_cpu);
 		if (ret) {
 			dev_err(dev, "Failed to enable CPU-PCIe interconnect path: %d\n", ret);
+			return ret;
+		}
+	}
+
+	if (pcie->handed_over) {
+		ret = qcom_pcie_take_back(pcie);
+		if (ret) {
+			dev_err(dev, "Failed to take the link back: %d\n", ret);
 			return ret;
 		}
 	}
@@ -2375,3 +2677,4 @@ static struct platform_driver qcom_pcie_driver = {
 	},
 };
 builtin_platform_driver(qcom_pcie_driver);
+module_rpmsg_driver(pcie_drv_driver);

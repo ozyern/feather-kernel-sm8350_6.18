@@ -30,6 +30,8 @@
  * gem_noc MASTER_APPSS_PROC -> config_noc SLAVE_PCIE_0.
  */
 &{/soc@0/pcie@1c00000} {
+	/* The link can only be handed over for system sleep up to gen 2. */
+	max-link-speed = <2>;
 	interconnects = <0x6b 6 7 0x64 1 7>, <0x65 2 3 0x66 57 3>;
 	interconnect-names = "pcie-mem", "cpu-pcie";
 	/* The stock kernel holds CX at NOM while the link is up. */

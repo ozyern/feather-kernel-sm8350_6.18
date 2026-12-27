@@ -8,5 +8,8 @@
 #define PHY_MODE_PCIE_RC 20
 #define PHY_MODE_PCIE_EP 21
 #define PHY_MODE_PCIE_BIFURCATION 22
+/* The link stays up, another processor holds the resources of the PHY. */
+#define PHY_MODE_PCIE_HANDOVER 23
+#define PHY_MODE_PCIE_TAKE_BACK 24
 
 #endif

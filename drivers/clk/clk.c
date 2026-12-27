@@ -5668,3 +5668,34 @@ void __init of_clk_init(const struct of_device_id *matches)
 	}
 }
 #endif
+
+static bool feather_clk_walk(struct clk_core *c)
+{
+	struct clk_core *ch;
+	struct clk *u;
+	bool below = false;
+
+	hlist_for_each_entry(ch, &c->children, child_node)
+		below |= feather_clk_walk(ch);
+	if (!c->enable_count)
+		return below;
+	if (!below || !strcmp(c->name, "bi_tcxo")) {
+		pr_info("feather: clk %s en=%u prep=%u\n", c->name,
+			c->enable_count, c->prepare_count);
+		hlist_for_each_entry(u, &c->clks, clks_node)
+			if (u->dev_id)
+				pr_info("feather:   user %s %s\n", u->dev_id, u->con_id ?: "");
+	}
+	return true;
+}
+
+void feather_clk_dump(void);
+void feather_clk_dump(void)
+{
+	struct clk_core *c;
+
+	hlist_for_each_entry(c, &clk_root_list, child_node)
+		feather_clk_walk(c);
+	hlist_for_each_entry(c, &clk_orphan_list, child_node)
+		feather_clk_walk(c);
+}

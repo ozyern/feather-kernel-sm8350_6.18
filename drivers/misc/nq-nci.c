@@ -134,6 +134,7 @@ struct nqx_dev {
 	bool is_vreg_enabled;
 	bool is_ese_session_active;
 	bool clk_run;
+	bool clk_resume;
 	u8 cold_reset_status;
 	spinlock_t irq_enabled_lock;
 	unsigned int count_irq;
@@ -883,7 +884,9 @@ static int nqx_suspend(struct device *device)
 		if (!enable_irq_wake(client->irq))
 			nqx_dev->irq_wake_up = true;
 	}
-	return 0;
+	/* The chip requests the clock from the PMIC itself, by CLKREQ. */
+	nqx_dev->clk_resume = nqx_dev->clk_run;
+	return nqx_clock_deselect(nqx_dev);
 }
 
 static int nqx_resume(struct device *device)
@@ -895,7 +898,7 @@ static int nqx_resume(struct device *device)
 		if (!disable_irq_wake(client->irq))
 			nqx_dev->irq_wake_up = false;
 	}
-	return 0;
+	return nqx_dev->clk_resume ? nqx_clock_select(nqx_dev) : 0;
 }
 
 static const struct dev_pm_ops nfc_pm_ops = {

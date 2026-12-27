@@ -4706,9 +4706,51 @@ static int qmp_pcie_disable(struct phy *phy)
 	return qmp_pcie_exit(phy);
 }
 
+/*
+ * Drop or take back clocks and supplies without touching the PHY. The clock
+ * reference stays on, the link needs it to leave L1.2. The pipe clock source
+ * has to stay selected as well, it is shared with the other processor.
+ */
+static int qmp_pcie_handover(struct qmp_pcie *qmp, bool away)
+{
+	const struct qmp_phy_cfg *cfg = qmp->cfg;
+	struct clk *src = clk_get_parent(qmp->pipe_clks[0].clk);
+	int i, ret;
+
+	if (away) {
+		ret = clk_prepare_enable(src);
+		if (ret)
+			return ret;
+		clk_bulk_disable_unprepare(qmp->num_pipe_clks, qmp->pipe_clks);
+		for (i = ARRAY_SIZE(qmp_pciephy_clk_l) - 1; i >= 0; i--)
+			if (strcmp(qmp->clks[i].id, "ref"))
+				clk_disable_unprepare(qmp->clks[i].clk);
+		return regulator_bulk_disable(cfg->num_vregs, qmp->vregs);
+	}
+
+	ret = regulator_bulk_enable(cfg->num_vregs, qmp->vregs);
+	if (ret)
+		return ret;
+	for (i = 0; i < ARRAY_SIZE(qmp_pciephy_clk_l); i++) {
+		if (!strcmp(qmp->clks[i].id, "ref"))
+			continue;
+		ret = clk_prepare_enable(qmp->clks[i].clk);
+		if (ret)
+			return ret;
+	}
+	ret = clk_bulk_prepare_enable(qmp->num_pipe_clks, qmp->pipe_clks);
+	if (ret)
+		return ret;
+	clk_disable_unprepare(src);
+	return 0;
+}
+
 static int qmp_pcie_set_mode(struct phy *phy, enum phy_mode mode, int submode)
 {
 	struct qmp_pcie *qmp = phy_get_drvdata(phy);
+
+	if (submode == PHY_MODE_PCIE_HANDOVER || submode == PHY_MODE_PCIE_TAKE_BACK)
+		return qmp_pcie_handover(qmp, submode == PHY_MODE_PCIE_HANDOVER);
 
 	switch (submode) {
 	case PHY_MODE_PCIE_RC:

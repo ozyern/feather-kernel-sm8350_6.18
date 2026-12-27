@@ -414,6 +414,11 @@ void __weak arch_suspend_enable_irqs(void)
  *
  * This function should be called after devices have been suspended.
  */
+void feather_rpmh_dump(void);
+void feather_genpd_dump(void);
+void feather_clk_dump(void);
+void feather_cluster_dump(const char *when);
+
 static int suspend_enter(suspend_state_t state, bool *wakeup)
 {
 	int error, last_dev;
@@ -448,11 +453,24 @@ static int suspend_enter(suspend_state_t state, bool *wakeup)
 	if (error)
 		goto Platform_wake;
 
+	{
+		static int feather_dumps;
+
+		if (feather_dumps++ < 2) {
+			feather_genpd_dump();
+			feather_clk_dump();
+			feather_rpmh_dump();
+			pr_info("feather: dump end\n");
+		}
+	}
+
 	if (suspend_test(TEST_PLATFORM))
 		goto Platform_wake;
 
 	if (state == PM_SUSPEND_TO_IDLE) {
+		feather_cluster_dump("before");
 		s2idle_loop();
+		feather_cluster_dump("after");
 		pm_print_wakeup_irq();
 		goto Platform_wake;
 	}

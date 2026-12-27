@@ -2087,7 +2087,8 @@ int msm_dsi_martini_transfer_lp_group(struct mipi_dsi_host *host,
 		if ((msgs[i].type != MIPI_DSI_DCS_LONG_WRITE &&
 		     msgs[i].type != MIPI_DSI_DCS_SHORT_WRITE &&
 		     msgs[i].type != MIPI_DSI_DCS_SHORT_WRITE_PARAM) ||
-		    msgs[i].flags != MIPI_DSI_MSG_USE_LPM ||
+		    msgs[i].flags & ~MIPI_DSI_MSG_USE_LPM ||
+		    msgs[i].flags != msgs[0].flags ||
 		    !msgs[i].tx_buf || !msgs[i].tx_len || msgs[i].rx_len) {
 			ret = -EINVAL;
 			goto unlock;
@@ -2101,7 +2102,7 @@ int msm_dsi_martini_transfer_lp_group(struct mipi_dsi_host *host,
 	ret = msm_dsi_host_xfer_prepare(host, &msgs[0]);
 	if (ret)
 		goto unlock;
-	dsi_set_tx_power_mode(1, msm_host);
+	dsi_set_tx_power_mode(!!(msgs[0].flags & MIPI_DSI_MSG_USE_LPM), msm_host);
 	ret = dsi_cmd_dma_tx(msm_host, len, true);
 	msm_dsi_host_xfer_restore(host, &msgs[0]);
 	if (ret >= 0)

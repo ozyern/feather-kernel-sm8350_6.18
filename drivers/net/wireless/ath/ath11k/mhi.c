@@ -10,6 +10,7 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/ioport.h>
+#include <linux/iopoll.h>
 
 #include "core.h"
 #include "debug.h"
@@ -467,12 +468,24 @@ void ath11k_mhi_stop(struct ath11k_pci *ab_pci, bool is_suspend)
 	mhi_unprepare_after_power_down(ab_pci->mhi_ctrl);
 }
 
+/* The firmware keeps the link in L1SS in system sleep, like with the vendor kernel. */
+extern int feather_w;
+static bool ath11k_pci_link_stays_up(struct ath11k_pci *ab_pci)
+{
+	return (feather_w & 8) && ab_pci->pdev->device == 0x1103 /* WCN6855 */ &&
+	       of_machine_is_compatible("oplus,sm8350");
+}
+
 int ath11k_mhi_suspend(struct ath11k_pci *ab_pci)
 {
 	struct ath11k_base *ab = ab_pci->ab;
 	int ret;
 
-	ret = mhi_pm_suspend(ab_pci->mhi_ctrl);
+	if (ath11k_pci_link_stays_up(ab_pci))
+		ret = read_poll_timeout(mhi_pm_fast_suspend, ret, ret != -EBUSY,
+					5000, 50000, false, ab_pci->mhi_ctrl);
+	else
+		ret = mhi_pm_suspend(ab_pci->mhi_ctrl);
 	if (ret) {
 		ath11k_warn(ab, "failed to suspend mhi: %d", ret);
 		return ret;
@@ -490,7 +503,10 @@ int ath11k_mhi_resume(struct ath11k_pci *ab_pci)
 	 * are not in M3 state but they are functional. So just ignore
 	 * the MHI state while resuming.
 	 */
-	ret = mhi_pm_resume_force(ab_pci->mhi_ctrl);
+	if (ath11k_pci_link_stays_up(ab_pci))
+		ret = mhi_pm_fast_resume(ab_pci->mhi_ctrl);
+	else
+		ret = mhi_pm_resume_force(ab_pci->mhi_ctrl);
 	if (ret) {
 		ath11k_warn(ab, "failed to resume mhi: %d", ret);
 		return ret;

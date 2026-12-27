@@ -18,6 +18,7 @@
 #include <linux/of_pci.h>
 #include <linux/pci_regs.h>
 #include <linux/platform_device.h>
+#include <linux/suspend.h>
 
 #include "../../pci.h"
 #include "pcie-designware.h"
@@ -86,6 +87,24 @@ void dw_handle_msi_irq(struct dw_pcie_rp *pp)
 EXPORT_SYMBOL_GPL(dw_handle_msi_irq);
 
 /* Chained MSI interrupt service routine */
+/* While held, a message interrupt only wakes the system. Not for s2ram. */
+void dw_pcie_hold_msi(struct dw_pcie_rp *pp, bool hold)
+{
+	int i;
+
+	WRITE_ONCE(pp->msi_held, hold);
+	if (hold)
+		return;
+	for (i = 0; i < MAX_MSI_CTRLS; i++) {
+		if (test_and_clear_bit(i, &pp->msi_masked)) {
+			struct irq_data *d = irq_get_irq_data(pp->msi_irq[i]);
+
+			pr_info("feather: msi %d woke the phone\n", i);
+			d->chip->irq_unmask(d);
+		}
+	}
+}
+
 static void dw_chained_msi_isr(struct irq_desc *desc)
 {
 	struct irq_chip *chip = irq_desc_get_chip(desc);
@@ -94,7 +113,18 @@ static void dw_chained_msi_isr(struct irq_desc *desc)
 	chained_irq_enter(chip, desc);
 
 	pp = irq_desc_get_handler_data(desc);
-	dw_handle_msi_irq(pp);
+	if (READ_ONCE(pp->msi_held)) {
+		int i;
+
+		/* No register access now. Wake the system, it gets handled then. */
+		chip->irq_mask(&desc->irq_data);
+		for (i = 0; i < MAX_MSI_CTRLS; i++)
+			if (pp->msi_irq[i] == irq_desc_get_irq(desc))
+				set_bit(i, &pp->msi_masked);
+		pm_system_wakeup();
+	} else {
+		dw_handle_msi_irq(pp);
+	}
 
 	chained_irq_exit(chip, desc);
 }

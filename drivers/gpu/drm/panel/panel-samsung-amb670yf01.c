@@ -618,7 +618,8 @@ static int amb670yf01_send_live(struct mipi_dsi_device *dsi,
 		msgs[n++] = (struct mipi_dsi_msg) {
 			.channel = dsi->channel,
 			.type = cmds[i].type,
-			.flags = MIPI_DSI_MSG_USE_LPM,
+			/* high speed, like the vendor kernel */
+			.flags = 0,
 			.tx_buf = cmds[i].data,
 			.tx_len = cmds[i].len,
 		};

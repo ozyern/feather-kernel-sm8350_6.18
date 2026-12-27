@@ -951,6 +951,12 @@ static int ath11k_pci_start(struct ath11k_base *ab)
 	else
 		ath11k_info(ab, "leaving PCI ASPM disabled to avoid MHI M2 problems\n");
 
+	/* System sleep needs L1.2, see qcom_pcie_can_hand_over(). */
+	if (ab_pci->pdev->device == WCN6855_DEVICE_ID &&
+	    of_machine_is_compatible("oplus,sm8350") &&
+	    pci_enable_link_state(ab_pci->pdev, PCIE_LINK_STATE_ASPM_ALL))
+		ath11k_warn(ab, "no L1 substates\n");
+
 	ath11k_pcic_start(ab);
 
 	return 0;
@@ -1419,6 +1425,15 @@ static __maybe_unused int ath11k_pci_pm_suspend_late(struct device *dev)
 	ret = ath11k_core_suspend_late(ab);
 	if (ret)
 		ath11k_warn(ab, "failed to late suspend core: %d\n", ret);
+
+	/*
+	 * The firmware keeps using the link in system sleep, like with the
+	 * vendor kernel. With its state saved here, the PCI core leaves the
+	 * device in D0.
+	 */
+	if (!ret && to_pci_dev(dev)->device == WCN6855_DEVICE_ID &&
+	    of_machine_is_compatible("oplus,sm8350"))
+		pci_save_state(to_pci_dev(dev));
 
 	/* Similar to ath11k_pci_pm_suspend(), we return success here
 	 * even error happens, to allow system suspend/hibernation survive.

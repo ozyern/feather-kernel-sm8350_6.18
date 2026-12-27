@@ -9273,6 +9273,9 @@ int ath11k_wmi_wow_enable(struct ath11k *ar)
 
 	cmd->enable = 1;
 	cmd->pause_iface_config = WOW_IFACE_PAUSE_ENABLED;
+	if (of_machine_is_compatible("oplus,sm8350"))
+		cmd->flags = WMI_WOW_FLAG_ENABLE_DRV_PCIE_L1SS_SLEEP |
+			     WMI_WOW_FLAG_SYSTEM_SUSPEND_WOW;
 	ath11k_dbg(ar->ab, ATH11K_DBG_WMI, "tlv wow enable\n");
 
 	ret = ath11k_wmi_cmd_send(ar->wmi, skb, WMI_WOW_ENABLE_CMDID);

@@ -5990,6 +5990,10 @@ struct wmi_wow_add_del_event_cmd {
 	u32 event_bitmap;
 } __packed;
 
+/* The link stays in L1SS under the control of another processor. */
+#define WMI_WOW_FLAG_ENABLE_DRV_PCIE_L1SS_SLEEP	BIT(4)
+#define WMI_WOW_FLAG_SYSTEM_SUSPEND_WOW		BIT(5)
+
 struct wmi_wow_enable_cmd {
 	u32 tlv_header;
 	u32 enable;

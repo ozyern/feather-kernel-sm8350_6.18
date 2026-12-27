@@ -411,6 +411,8 @@ struct mhi_controller {
 	u32 db_access;
 	enum mhi_ee_type ee;
 	enum mhi_state dev_state;
+	enum mhi_state saved_dev_state;
+	u32 saved_pm_state;
 	atomic_t dev_wake;
 	atomic_t pending_pkts;
 	u32 M0, M2, M3;
@@ -686,6 +688,21 @@ int mhi_pm_resume(struct mhi_controller *mhi_cntrl);
  * Return: 0 if the resume succeeds, a negative error code otherwise
  */
 int mhi_pm_resume_force(struct mhi_controller *mhi_cntrl);
+
+/**
+ * mhi_pm_fast_suspend - Pause MHI on the host only
+ * @mhi_cntrl: MHI controller
+ *
+ * The device is not told and keeps using its rings. For links that stay in L1SS
+ * during system sleep, where an interrupt of the device wakes the system.
+ */
+int mhi_pm_fast_suspend(struct mhi_controller *mhi_cntrl);
+
+/**
+ * mhi_pm_fast_resume - Undo mhi_pm_fast_suspend()
+ * @mhi_cntrl: MHI controller
+ */
+int mhi_pm_fast_resume(struct mhi_controller *mhi_cntrl);
 
 /**
  * mhi_download_rddm_image - Download ramdump image from device for

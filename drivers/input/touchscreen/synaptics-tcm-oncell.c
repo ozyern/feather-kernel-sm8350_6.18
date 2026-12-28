@@ -38,6 +38,7 @@
 /* Damaged reports in a row before the controller is reset. */
 #define S3908_MAX_BAD_REPORTS 50
 #define S3908_RECOVERY_TRIES 5
+#define S3908_RESET_TRIES 4
 #define TCM_SET_REPORT_CONFIG 0x26
 #define TCM_GET_REPORT_CONFIG 0x25
 #define TCM_ENABLE_REPORT 0x05
@@ -317,9 +318,9 @@ static int s3908_cache_identify(struct s3908 *ts)
 /* Stock S3908 reset consumes the unsolicited identification before get-info.
  * Our IRQ is disabled during setup, so receive that report synchronously.
  */
-static int s3908_wait_identify_report(struct s3908 *ts)
+static int s3908_wait_identify_report(struct s3908 *ts, unsigned int timeout_ms)
 {
-	unsigned long end = jiffies + msecs_to_jiffies(1000);
+	unsigned long end = jiffies + msecs_to_jiffies(timeout_ms);
 	int ret;
 
 	ts->command = 0;
@@ -402,15 +403,27 @@ static int s3908_identify(struct s3908 *ts)
 	return s3908_cache_identify(ts);
 }
 
+static void s3908_reset(struct s3908 *ts);
+
 static int s3908_start_application(struct s3908 *ts)
 {
 	int ret, i;
 
-	ret = s3908_wait_identify_report(ts);
-	/* Match the stock I2C retry delay after a transient read failure. */
-	if (ret == -EIO || ret == -ENXIO || ret == -EREMOTEIO) {
-		msleep(20);
-		ret = s3908_wait_identify_report(ts);
+	/* The report is ready right after the reset. Without it the controller
+	 * still answers commands but may never send a touch, so reset it again.
+	 */
+	for (i = 0; ; i++) {
+		ret = s3908_wait_identify_report(ts, 60);
+		/* Match the stock I2C retry delay after a transient read failure. */
+		if (ret == -EIO || ret == -ENXIO || ret == -EREMOTEIO) {
+			msleep(20);
+			ret = s3908_wait_identify_report(ts, 60);
+		}
+		if (ret != -ETIMEDOUT || i == S3908_RESET_TRIES)
+			break;
+		dev_warn(&ts->client->dev, "no report after reset, try %d (last read %#x)\n",
+			 i + 1, ts->rx[1]);
+		s3908_reset(ts);
 	}
 	/* A controller without an unsolicited reset report can still answer the
 	 * explicit query after the reset report times out.
@@ -439,7 +452,7 @@ static int s3908_start_application(struct s3908 *ts)
 	if (ts->firmware_mode == TCM_MODE_APPLICATION)
 		return 0;
 	/* Some firmware acknowledges the command before the transition. */
-	ret = s3908_wait_identify_report(ts);
+	ret = s3908_wait_identify_report(ts, 1000);
 	if (!ret && ts->firmware_mode == TCM_MODE_APPLICATION)
 		return 0;
 	if (ret && ret != -ETIMEDOUT)

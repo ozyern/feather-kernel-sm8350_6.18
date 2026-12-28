@@ -449,6 +449,13 @@ static int qti_flash_led_enable(struct flash_node_data *fnode)
 			FLASH_LED_SAFETY_TIMER(addr_offset), &val, 1);
 		if (rc < 0)
 			goto out;
+	} else {
+		/* A torch stays on, whatever a flash left on this channel. */
+		rc = qti_flash_led_masked_write(led,
+			FLASH_LED_SAFETY_TIMER(addr_offset),
+			FLASH_LED_SAFETY_TIMER_EN_MASK, 0);
+		if (rc < 0)
+			goto out;
 	}
 
 	fnode->configured = true;
@@ -1381,6 +1388,11 @@ static irqreturn_t qti_flash_led_irq_handler(int irq, void *_led)
 
 	if (led_status2 & FLASH_LED_VPH_PWR_LOW)
 		pr_debug("LED vph_droop fault detected!\n");
+
+	if (irq == led->led_fault_irq || led_status1 ||
+	    (led_status2 & FLASH_LED_VPH_PWR_LOW))
+		pr_warn_ratelimited("flash LED fault: irq=%02x status1=%02x status2=%02x\n",
+				    irq_status, led_status1, led_status2);
 
 	pr_debug("LED irq handled, irq_status=%02x led_status1=%02x led_status2=%02x\n",
 			irq_status, led_status1, led_status2);

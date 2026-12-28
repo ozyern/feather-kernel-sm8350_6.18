@@ -8,6 +8,7 @@
 #include <linux/elf.h>
 #include <linux/export.h>
 
+#include "pcic.h"
 #include "qmi.h"
 #include "core.h"
 #include "debug.h"
@@ -274,6 +275,24 @@ static const struct qmi_elem_info qmi_wlanfw_host_cap_req_msg_v01_ei[] = {
 		.tlv_type	= 0x1C,
 		.offset		= offsetof(struct qmi_wlanfw_host_cap_req_msg_v01,
 					   mem_cfg_mode),
+	},
+	{
+		.data_type	= QMI_OPT_FLAG,
+		.elem_len	= 1,
+		.elem_size	= sizeof(u8),
+		.array_type	= NO_ARRAY,
+		.tlv_type	= 0x27,
+		.offset		= offsetof(struct qmi_wlanfw_host_cap_req_msg_v01,
+					   feature_list_valid),
+	},
+	{
+		.data_type	= QMI_UNSIGNED_8_BYTE,
+		.elem_len	= 1,
+		.elem_size	= sizeof(u64),
+		.array_type	= NO_ARRAY,
+		.tlv_type	= 0x27,
+		.offset		= offsetof(struct qmi_wlanfw_host_cap_req_msg_v01,
+					   feature_list),
 	},
 	{
 		.data_type	= QMI_EOTI,
@@ -1758,6 +1777,27 @@ int ath11k_qmi_host_cap_send(struct ath11k_base *ab)
 		req.nm_modem |= PLATFORM_CAP_PCIE_GLOBAL_RESET;
 
 	req.nm_modem |= PLATFORM_CAP_PCIE_PME_D3COLD;
+
+	if (ath11k_drv_vendor_platform(ab)) {
+		req.nm_modem_valid = 0;
+		req.nm_modem = 0;
+	}
+
+	if (ath11k_drv_sleep(ab)) {
+		u32 wake_vector;
+		int num;
+
+		/* Without this, the firmware does not expect the handover. */
+		req.feature_list_valid = 1;
+		req.feature_list = QMI_WLANFW_FEATURE_DRV_SUPPORT;
+		if (ab->pci.wake_irq &&
+		    !ath11k_pcic_get_user_msi_assignment(ab, "WAKE", &num,
+							 &req.wake_msi,
+							 &wake_vector))
+			req.wake_msi_valid = 1;
+		ath11k_info(ab, "PCIe DRV sleep: wake msi %u, platform %#x\n",
+			    req.wake_msi, req.nm_modem);
+	}
 
 	ath11k_dbg(ab, ATH11K_DBG_QMI, "host cap request\n");
 

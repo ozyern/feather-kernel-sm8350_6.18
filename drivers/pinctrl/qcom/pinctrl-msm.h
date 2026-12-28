@@ -140,6 +140,16 @@ struct msm_gpio_wakeirq_map {
 };
 
 /**
+ * struct msm_gpio_wake_reg - Wakeup detection of a GPIO while the TLMM is off
+ * @reg: The offset of the register in the first tile
+ * @bit: The bit that enables it
+ */
+struct msm_gpio_wake_reg {
+	u32 reg;
+	u8 bit;
+};
+
+/**
  * struct msm_pinctrl_soc_data - Qualcomm pin controller driver configuration
  * @pins:	    An array describing all pins the pin controller affects.
  * @npins:	    The number of entries in @pins.
@@ -151,6 +161,9 @@ struct msm_gpio_wakeirq_map {
  * @pull_no_keeper: The SoC does not support keeper bias.
  * @wakeirq_map:    The map of wakeup capable GPIOs and the pin at PDC/MPM
  * @nwakeirq_map:   The number of entries in @wakeirq_map
+ * @wake_disable:   GPIOs whose wakeup detection has to be turned off, it is on
+ *                  after reset
+ * @nwake_disable:  The number of entries in @wake_disable
  * @wakeirq_dual_edge_errata: If true then GPIOs using the wakeirq_map need
  *                            to be aware that their parent can't handle dual
  *                            edge interrupts.
@@ -177,6 +190,8 @@ struct msm_pinctrl_soc_data {
 	const int *reserved_gpios;
 	const struct msm_gpio_wakeirq_map *wakeirq_map;
 	unsigned int nwakeirq_map;
+	const struct msm_gpio_wake_reg *wake_disable;
+	unsigned int nwake_disable;
 	bool wakeirq_dual_edge_errata;
 	unsigned int gpio_func;
 	unsigned int egpio_func;

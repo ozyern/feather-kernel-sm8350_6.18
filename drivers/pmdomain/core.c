@@ -3952,3 +3952,38 @@ static void __exit genpd_debug_exit(void)
 }
 __exitcall(genpd_debug_exit);
 #endif /* CONFIG_DEBUG_FS */
+
+void feather_cluster_dump(const char *when);
+void feather_cluster_dump(const char *when)
+{
+	struct generic_pm_domain *g;
+	int i;
+
+	list_for_each_entry(g, &gpd_list, gpd_list_node)
+		if (strstr(g->name, "cluster"))
+			for (i = 0; i < g->state_count; i++)
+				pr_info("feather: %s %s S%d used=%llu rejected=%llu\n", when,
+					g->name, i, g->states[i].usage, g->states[i].rejected);
+}
+
+void feather_genpd_dump(void);
+void feather_genpd_dump(void)
+{
+	struct generic_pm_domain *g;
+	struct pm_domain_data *d;
+
+	list_for_each_entry(g, &gpd_list, gpd_list_node) {
+		if (g->status != GENPD_STATE_ON)
+			continue;
+		pr_info("feather: pd %s perf=%u sd=%d susp=%u/%u\n", g->name,
+			g->performance_state, atomic_read(&g->sd_count),
+			g->suspended_count, g->device_count);
+		if (strstr(g->name, "cpu"))
+			continue;
+		list_for_each_entry(d, &g->dev_list, list_node)
+			pr_info("feather:   dev %s perf=%u wake=%d\n",
+				dev_name(d->dev),
+				to_gpd_data(d)->performance_state,
+				device_awake_path(d->dev));
+	}
+}

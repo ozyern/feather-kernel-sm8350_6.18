@@ -6,6 +6,8 @@
  */
 
 #include <linux/export.h>
+#include <linux/suspend.h>
+
 #include "core.h"
 #include "pcic.h"
 #include "debug.h"
@@ -348,6 +350,11 @@ void ath11k_pcic_free_irq(struct ath11k_base *ab)
 {
 	int i, irq_idx;
 
+	if (ab->pci.wake_irq) {
+		free_irq(ab->pci.wake_irq, ab);
+		ab->pci.wake_irq = 0;
+	}
+
 	for (i = 0; i < ab->hw_params.ce_count; i++) {
 		if (ath11k_ce_get_attr_flags(ab, i) & CE_ATTR_DIS_INTR)
 			continue;
@@ -670,6 +677,35 @@ fail_allocate:
 	return ret;
 }
 
+static irqreturn_t ath11k_pcic_wake_handler(int irq, void *data)
+{
+	pm_system_wakeup();
+	return IRQ_HANDLED;
+}
+
+/* The firmware raises it to wake the host, see ath11k_qmi_host_cap_send(). */
+static void ath11k_pcic_config_wake_irq(struct ath11k_base *ab)
+{
+	u32 base_data, vector;
+	int irq, num, ret;
+
+	if (!ath11k_drv_sleep(ab) ||
+	    !test_bit(ATH11K_FLAG_MULTI_MSI_VECTORS, &ab->dev_flags) ||
+	    ath11k_pcic_get_user_msi_assignment(ab, "WAKE", &num, &base_data, &vector))
+		return;
+
+	irq = ath11k_pcic_get_msi_irq(ab, vector);
+	if (irq < 0)
+		return;
+
+	ret = request_irq(irq, ath11k_pcic_wake_handler, IRQF_NO_SUSPEND,
+			  "ath11k-wake", ab);
+	if (ret)
+		ath11k_warn(ab, "failed to request wake irq: %d\n", ret);
+	else
+		ab->pci.wake_irq = irq;
+}
+
 int ath11k_pcic_config_irq(struct ath11k_base *ab)
 {
 	struct ath11k_ce_pipe *ce_pipe;
@@ -722,6 +758,8 @@ int ath11k_pcic_config_irq(struct ath11k_base *ab)
 	ret = ath11k_pcic_ext_irq_config(ab);
 	if (ret)
 		return ret;
+
+	ath11k_pcic_config_wake_irq(ab);
 
 	return 0;
 }

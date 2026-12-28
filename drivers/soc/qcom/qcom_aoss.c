@@ -8,6 +8,8 @@
 #include <linux/io.h>
 #include <linux/mailbox_client.h>
 #include <linux/module.h>
+#include <linux/uaccess.h>
+#include <linux/seq_file.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/thermal.h>
@@ -573,6 +575,49 @@ static void qmp_debugfs_create(struct qmp *qmp)
 	}
 }
 
+/* feather diagnostics: raw AOP message and the "who blocks LPM" log */
+static struct qmp *feather_qmp;
+static void __iomem *feather_vx;
+
+static ssize_t feather_msg_write(struct file *f, const char __user *u, size_t n, loff_t *o)
+{
+	char b[QMP_MSG_LEN] = {};
+	int ret;
+
+	if (n >= sizeof(b) || copy_from_user(b, u, n))
+		return -EINVAL;
+	strim(b);
+	ret = qmp_send(feather_qmp, "%s", b);
+	pr_info("feather: aop message '%s': %d\n", b, ret);
+	return ret ? ret : n;
+}
+
+static const struct file_operations feather_msg_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.write = feather_msg_write,
+};
+
+static int feather_vx_show(struct seq_file *m, void *v)
+{
+	int i;
+
+	for (i = 0; i < 0x400; i += 4)
+		seq_printf(m, "%08x%c", readl(feather_vx + i), (i & 28) == 28 ? 10 : 32);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(feather_vx);
+
+static void feather_aop_init(struct qmp *qmp)
+{
+	feather_vx = ioremap(0xc320000, 0x400); /* sys-pm-vx of the stock DT */
+	if (!feather_vx)
+		return;
+	feather_qmp = qmp;
+	debugfs_create_file("feather_aop", 0200, NULL, NULL, &feather_msg_fops);
+	debugfs_create_file("feather_vx", 0400, NULL, NULL, &feather_vx_fops);
+}
+
 static int qmp_probe(struct platform_device *pdev)
 {
 	struct qmp *qmp;
@@ -620,6 +665,7 @@ static int qmp_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev, "failed to register aoss cooling devices\n");
 
 	platform_set_drvdata(pdev, qmp);
+	feather_aop_init(qmp);
 
 	qmp_debugfs_create(qmp);
 

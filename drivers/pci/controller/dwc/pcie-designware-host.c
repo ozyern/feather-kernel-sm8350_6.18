@@ -18,6 +18,7 @@
 #include <linux/of_pci.h>
 #include <linux/pci_regs.h>
 #include <linux/platform_device.h>
+#include <linux/suspend.h>
 
 #include "../../pci.h"
 #include "pcie-designware.h"
@@ -86,6 +87,44 @@ void dw_handle_msi_irq(struct dw_pcie_rp *pp)
 EXPORT_SYMBOL_GPL(dw_handle_msi_irq);
 
 /* Chained MSI interrupt service routine */
+/*
+ * While held, no register of the controller or of a device behind it is
+ * touched, and a message interrupt only wakes the system. Not for s2ram.
+ */
+void dw_pcie_hold_msi(struct dw_pcie_rp *pp, bool hold)
+{
+	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
+	unsigned long flags;
+	int i;
+
+	raw_spin_lock_irqsave(&pp->lock, flags);
+	WRITE_ONCE(pp->msi_held, hold);
+	if (!hold)
+		for (i = 0; i < pp->num_vectors / MAX_MSI_IRQS_PER_CTRL; i++)
+			dw_pcie_writel_dbi(pci, PCIE_MSI_INTR0_MASK +
+					   i * MSI_REG_CTRL_BLOCK_SIZE,
+					   pp->irq_mask[i]);
+	raw_spin_unlock_irqrestore(&pp->lock, flags);
+
+	if (hold) {
+		/*
+		 * Interrupt handlers and config accesses run with interrupts
+		 * off. Wait for those that did not see the flag yet, the caller
+		 * is about to turn the clocks off.
+		 */
+		synchronize_rcu();
+		return;
+	}
+	for (i = 0; i < MAX_MSI_CTRLS; i++) {
+		if (test_and_clear_bit(i, &pp->msi_masked)) {
+			struct irq_data *d = irq_get_irq_data(pp->msi_irq[i]);
+
+			pr_info("feather: msi %d woke the phone\n", i);
+			d->chip->irq_unmask(d);
+		}
+	}
+}
+
 static void dw_chained_msi_isr(struct irq_desc *desc)
 {
 	struct irq_chip *chip = irq_desc_get_chip(desc);
@@ -94,7 +133,18 @@ static void dw_chained_msi_isr(struct irq_desc *desc)
 	chained_irq_enter(chip, desc);
 
 	pp = irq_desc_get_handler_data(desc);
-	dw_handle_msi_irq(pp);
+	if (READ_ONCE(pp->msi_held)) {
+		int i;
+
+		/* No register access now. Wake the system, it gets handled then. */
+		chip->irq_mask(&desc->irq_data);
+		for (i = 0; i < MAX_MSI_CTRLS; i++)
+			if (pp->msi_irq[i] == irq_desc_get_irq(desc))
+				set_bit(i, &pp->msi_masked);
+		pm_system_wakeup();
+	} else {
+		dw_handle_msi_irq(pp);
+	}
 
 	chained_irq_exit(chip, desc);
 }
@@ -125,7 +175,8 @@ static void dw_pci_bottom_mask(struct irq_data *d)
 	bit = d->hwirq % MAX_MSI_IRQS_PER_CTRL;
 
 	pp->irq_mask[ctrl] |= BIT(bit);
-	dw_pcie_writel_dbi(pci, PCIE_MSI_INTR0_MASK + res, pp->irq_mask[ctrl]);
+	if (!pp->msi_held)
+		dw_pcie_writel_dbi(pci, PCIE_MSI_INTR0_MASK + res, pp->irq_mask[ctrl]);
 }
 
 static void dw_pci_bottom_unmask(struct irq_data *d)
@@ -140,7 +191,8 @@ static void dw_pci_bottom_unmask(struct irq_data *d)
 	bit = d->hwirq % MAX_MSI_IRQS_PER_CTRL;
 
 	pp->irq_mask[ctrl] &= ~BIT(bit);
-	dw_pcie_writel_dbi(pci, PCIE_MSI_INTR0_MASK + res, pp->irq_mask[ctrl]);
+	if (!pp->msi_held)
+		dw_pcie_writel_dbi(pci, PCIE_MSI_INTR0_MASK + res, pp->irq_mask[ctrl]);
 }
 
 static void dw_pci_bottom_ack(struct irq_data *d)
@@ -737,7 +789,7 @@ static void __iomem *dw_pcie_other_conf_map_bus(struct pci_bus *bus,
 	 * the system from triggering an SError if the link goes down
 	 * after this check is performed.
 	 */
-	if (!dw_pcie_link_up(pci))
+	if (READ_ONCE(pp->msi_held) || !dw_pcie_link_up(pci))
 		return NULL;
 
 	busdev = PCIE_ATU_BUS(bus->number) | PCIE_ATU_DEV(PCI_SLOT(devfn)) |
@@ -823,7 +875,7 @@ void __iomem *dw_pcie_own_conf_map_bus(struct pci_bus *bus, unsigned int devfn, 
 	struct dw_pcie_rp *pp = bus->sysdata;
 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
 
-	if (PCI_SLOT(devfn) > 0)
+	if (PCI_SLOT(devfn) > 0 || READ_ONCE(pp->msi_held))
 		return NULL;
 
 	return pci->dbi_base + where;
@@ -836,6 +888,9 @@ static void __iomem *dw_pcie_ecam_conf_map_bus(struct pci_bus *bus, unsigned int
 	struct dw_pcie_rp *pp = cfg->priv;
 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
 	unsigned int busn = bus->number;
+
+	if (READ_ONCE(pp->msi_held))
+		return NULL;
 
 	if (busn > 0)
 		return pci_ecam_map_bus(bus, devfn, where);

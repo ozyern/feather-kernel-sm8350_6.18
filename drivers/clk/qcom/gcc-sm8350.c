@@ -3435,20 +3435,27 @@ static struct clk_branch gcc_video_axi1_clk = {
 };
 
 static struct gdsc pcie_0_gdsc = {
+	/* Shared with the subsystem that keeps the link in system sleep. */
+	.collapse_ctrl = 0x52128,
+	.collapse_mask = BIT(0),
 	.gdscr = 0x6b004,
 	.pd = {
 		.name = "pcie_0_gdsc",
 		.flags = GENPD_FLAG_ACTIVE_WAKEUP,
 	},
 	.pwrsts = PWRSTS_OFF_ON,
+	.flags = VOTABLE | RETAIN_FF_ENABLE,
 };
 
 static struct gdsc pcie_1_gdsc = {
+	.collapse_ctrl = 0x52128,
+	.collapse_mask = BIT(1),
 	.gdscr = 0x8d004,
 	.pd = {
 		.name = "pcie_1_gdsc",
 	},
 	.pwrsts = PWRSTS_OFF_ON,
+	.flags = VOTABLE | RETAIN_FF_ENABLE,
 };
 
 static struct gdsc ufs_card_gdsc = {

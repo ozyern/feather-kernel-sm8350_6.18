@@ -69,9 +69,21 @@ struct batch_cache_req {
 	struct rpmh_request rpm_msgs[];
 };
 
+static struct rpmh_ctrlr *feather_ctrlr[4];
+
 static struct rpmh_ctrlr *get_rpmh_ctrlr(const struct device *dev)
 {
 	struct rsc_drv *drv = dev_get_drvdata(dev->parent);
+	int fi;
+
+	for (fi = 0; drv && fi < 4; fi++) {
+		if (feather_ctrlr[fi] == &drv->client)
+			break;
+		if (!feather_ctrlr[fi]) {
+			feather_ctrlr[fi] = &drv->client;
+			break;
+		}
+	}
 
 	return &drv->client;
 }
@@ -500,3 +512,25 @@ void rpmh_invalidate(const struct device *dev)
 	spin_unlock_irqrestore(&ctrlr->cache_lock, flags);
 }
 EXPORT_SYMBOL_GPL(rpmh_invalidate);
+
+void feather_rpmh_dump(void);
+void feather_rpmh_dump(void)
+{
+	struct batch_cache_req *b;
+	struct cache_req *r;
+	int f, i, j;
+
+	for (f = 0; f < 4 && feather_ctrlr[f]; f++) {
+		pr_info("feather: rsc %d %s\n", f, ctrlr_to_drv(feather_ctrlr[f])->name);
+		list_for_each_entry(r, &feather_ctrlr[f]->cache, list)
+			pr_info("feather: vote %#x sleep=%#x wake=%#x\n",
+				r->addr, r->sleep_val, r->wake_val);
+		list_for_each_entry(b, &feather_ctrlr[f]->batch_cache, list)
+			for (i = 0; i < b->count; i++)
+				for (j = 0; j < b->rpm_msgs[i].msg.num_cmds; j++)
+					pr_info("feather: batch state=%d %#x=%#x\n",
+						b->rpm_msgs[i].msg.state,
+						b->rpm_msgs[i].cmd[j].addr,
+						b->rpm_msgs[i].cmd[j].data);
+	}
+}

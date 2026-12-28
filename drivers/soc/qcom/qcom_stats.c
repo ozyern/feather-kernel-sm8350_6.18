@@ -262,6 +262,9 @@ static void qcom_create_soc_sleep_stat_files(struct dentry *root, void __iomem *
 		stats_offset &= RPM_DYNAMIC_ADDR_MASK;
 	}
 
+	for (i = 0; i < 0x100; i += 16)
+		pr_info("feather: stats %02x: %08x %08x %08x %08x\n", i, readl(reg + i),
+			readl(reg + i + 4), readl(reg + i + 8), readl(reg + i + 12));
 	for (i = 0; i < config->num_records; i++) {
 		d[i].base = reg + offset + stats_offset;
 

@@ -1611,9 +1611,14 @@ static const struct msm_gpio_wakeirq_map sm8350_pdc_map[] = {
 	{ 116, 106 }, { 117, 105 }, { 118, 116 }, { 119, 123 }, { 130, 145 },
 	{ 136, 72 }, { 140, 100 }, { 151, 110 }, { 153, 95 }, { 155, 107 },
 	{ 156, 94 }, { 157, 111 }, { 159, 118 }, { 162, 77 }, { 165, 78 },
-	{ 169, 70 }, { 172, 132 }, { 174, 87 }, { 175, 88 }, { 177, 89 },
+	{ 169, 130 }, { 172, 132 }, { 174, 87 }, { 175, 88 }, { 177, 89 },
 	{ 179, 120 }, { 180, 129 }, { 183, 90 }, { 185, 136 }, { 187, 142 },
 	{ 190, 144 }, { 198, 91 }, { 200, 133 }, { 202, 135 },
+};
+
+/* GPIO 151 and 202, as in the vendor kernel. */
+static const struct msm_gpio_wake_reg sm8350_wake_disable[] = {
+	{ 0xcb018, 14 }, { 0xcb008, 1 },
 };
 
 static const struct msm_pinctrl_soc_data sm8350_tlmm = {
@@ -1626,6 +1631,8 @@ static const struct msm_pinctrl_soc_data sm8350_tlmm = {
 	.ngpios = 204,
 	.wakeirq_map = sm8350_pdc_map,
 	.nwakeirq_map = ARRAY_SIZE(sm8350_pdc_map),
+	.wake_disable = sm8350_wake_disable,
+	.nwake_disable = ARRAY_SIZE(sm8350_wake_disable),
 	/*
 	 * Pins shared with the sensor island belong to it until they are
 	 * claimed. No group offers the island function, so this index only

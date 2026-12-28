@@ -10,6 +10,7 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/ioport.h>
+#include <linux/iopoll.h>
 
 #include "core.h"
 #include "debug.h"
@@ -472,7 +473,11 @@ int ath11k_mhi_suspend(struct ath11k_pci *ab_pci)
 	struct ath11k_base *ab = ab_pci->ab;
 	int ret;
 
-	ret = mhi_pm_suspend(ab_pci->mhi_ctrl);
+	if (ath11k_drv_sleep(ab))
+		ret = read_poll_timeout(mhi_pm_fast_suspend, ret, ret != -EBUSY,
+					5000, 50000, false, ab_pci->mhi_ctrl);
+	else
+		ret = mhi_pm_suspend(ab_pci->mhi_ctrl);
 	if (ret) {
 		ath11k_warn(ab, "failed to suspend mhi: %d", ret);
 		return ret;
@@ -490,7 +495,10 @@ int ath11k_mhi_resume(struct ath11k_pci *ab_pci)
 	 * are not in M3 state but they are functional. So just ignore
 	 * the MHI state while resuming.
 	 */
-	ret = mhi_pm_resume_force(ab_pci->mhi_ctrl);
+	if (ath11k_drv_sleep(ab))
+		ret = mhi_pm_fast_resume(ab_pci->mhi_ctrl);
+	else
+		ret = mhi_pm_resume_force(ab_pci->mhi_ctrl);
 	if (ret) {
 		ath11k_warn(ab, "failed to resume mhi: %d", ret);
 		return ret;

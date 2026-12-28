@@ -60,6 +60,10 @@
 extern unsigned int ath11k_frame_mode;
 extern bool ath11k_ftm_mode;
 
+struct ath11k_base;
+bool ath11k_drv_sleep(struct ath11k_base *ab);
+bool ath11k_drv_vendor_platform(struct ath11k_base *ab);
+
 #define ATH11K_SCAN_TIMEOUT_HZ (20 * HZ)
 
 #define ATH11K_MON_TIMER_INTERVAL  10
@@ -1053,6 +1057,8 @@ struct ath11k_base {
 			u32 addr_hi;
 		} msi;
 
+		/* wakes the host from system sleep, 0 if not used */
+		int wake_irq;
 		const struct ath11k_pci_ops *ops;
 	} pci;
 

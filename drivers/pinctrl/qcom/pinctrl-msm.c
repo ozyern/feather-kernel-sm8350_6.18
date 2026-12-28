@@ -1588,6 +1588,15 @@ int msm_pinctrl_probe(struct platform_device *pdev,
 		pctrl->phys_base[0] = res->start;
 	}
 
+	for (i = 0; i < soc_data->nwake_disable; i++) {
+		void __iomem *reg = pctrl->regs[0] + soc_data->wake_disable[i].reg;
+		u32 val = readl(reg);
+
+		pr_info("feather: gpio wake %#x = %#x, off bit %u\n",
+			soc_data->wake_disable[i].reg, val, soc_data->wake_disable[i].bit);
+		writel(val & ~BIT(soc_data->wake_disable[i].bit), reg);
+	}
+
 	msm_pinctrl_setup_pm_reset(pctrl);
 
 	tlmm_note(pctrl, "IRQ lookup", 0);

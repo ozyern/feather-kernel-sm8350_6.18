@@ -8,6 +8,7 @@
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/irqchip.h>
+#include <linux/irqdesc.h>
 #include <linux/irqdomain.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
@@ -348,6 +349,44 @@ static int pdc_setup_pin_mapping(struct device_node *np)
 	return 0;
 }
 
+static struct irq_domain *feather_pdc;
+void feather_pdc_dump(const char *when);
+void feather_pdc_dump(const char *when)
+{
+	int r, i, pin;
+
+	if (!feather_pdc)
+		return;
+	pr_info("feather: pdc %s version %#x\n", when, pdc_version);
+	for (r = 0; r < pdc_region_cnt; r++) {
+		for (i = 0; i < pdc_region[r].cnt; i++) {
+			struct irq_desc *desc;
+			bool pend = false, on;
+			unsigned int virq;
+			u32 cfg;
+
+			pin = pdc_region[r].pin_base + i;
+			cfg = pdc_reg_read(IRQ_i_CFG, pin);
+			if (pdc_version < PDC_VERSION_3_2)
+				on = pdc_reg_read(IRQ_ENABLE_BANK, pin / 32) & BIT(pin % 32);
+			else
+				on = cfg & BIT(IRQ_i_CFG_IRQ_ENABLE);
+			if (!on)
+				continue;
+			virq = irq_find_mapping(feather_pdc, pin);
+			desc = virq ? irq_to_desc(virq) : NULL;
+			if (virq)
+				irq_get_irqchip_state(virq, IRQCHIP_STATE_PENDING, &pend);
+			pr_info("feather: pdc pin %d cfg %#x irq %u hw %lu %s wake %d disabled %d masked %d pending %d\n",
+				pin, cfg, virq, desc ? desc->irq_data.hwirq : 0,
+				desc && desc->action && desc->action->name ? desc->action->name : "-",
+				desc ? irqd_is_wakeup_set(&desc->irq_data) : -1,
+				desc ? irqd_irq_disabled(&desc->irq_data) : -1,
+				desc ? irqd_irq_masked(&desc->irq_data) : -1, pend);
+		}
+	}
+}
+
 #define QCOM_PDC_SIZE 0x30000
 
 static int qcom_pdc_probe(struct platform_device *pdev, struct device_node *parent)
@@ -418,6 +457,7 @@ static int qcom_pdc_probe(struct platform_device *pdev, struct device_node *pare
 	}
 
 	irq_domain_update_bus_token(pdc_domain, DOMAIN_BUS_WAKEUP);
+	feather_pdc = pdc_domain;
 
 	return 0;
 

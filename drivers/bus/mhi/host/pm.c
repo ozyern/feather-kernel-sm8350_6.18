@@ -1020,6 +1020,77 @@ int mhi_pm_resume_force(struct mhi_controller *mhi_cntrl)
 }
 EXPORT_SYMBOL_GPL(mhi_pm_resume_force);
 
+int mhi_pm_fast_suspend(struct mhi_controller *mhi_cntrl)
+{
+	int ret = -EBUSY;
+
+	/* Without this, control events could move the state behind our back. */
+	tasklet_disable(&mhi_cntrl->mhi_event->task);
+	write_lock_irq(&mhi_cntrl->pm_lock);
+	if (MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state)) {
+		ret = -EIO;
+		goto out;
+	}
+	if (atomic_read(&mhi_cntrl->dev_wake) || atomic_read(&mhi_cntrl->pending_pkts) ||
+	    (mhi_cntrl->pm_state != MHI_PM_M0 && mhi_cntrl->pm_state != MHI_PM_M2))
+		goto out;
+
+	mhi_cntrl->saved_pm_state = mhi_cntrl->pm_state;
+	mhi_cntrl->saved_dev_state = mhi_cntrl->dev_state;
+	mhi_cntrl->pm_state = MHI_PM_M3;
+	mhi_cntrl->dev_state = MHI_STATE_M3_FAST;
+	ret = 0;
+out:
+	write_unlock_irq(&mhi_cntrl->pm_lock);
+	/* The link is handed over next, a write still on its way would be lost. */
+	if (!ret)
+		mhi_get_mhi_state(mhi_cntrl);
+	tasklet_enable(&mhi_cntrl->mhi_event->task);
+	/* An event that came in meanwhile has to wake the system again. */
+	mhi_irq_handler(0, mhi_cntrl->mhi_event);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(mhi_pm_fast_suspend);
+
+int mhi_pm_fast_resume(struct mhi_controller *mhi_cntrl)
+{
+	struct mhi_event *mhi_event = mhi_cntrl->mhi_event;
+	int i, ret = 0;
+
+	tasklet_disable(&mhi_cntrl->mhi_event->task);
+	write_lock_irq(&mhi_cntrl->pm_lock);
+	if (MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state) ||
+	    mhi_cntrl->dev_state != MHI_STATE_M3_FAST) {
+		/* Nothing to undo if the suspend had failed. */
+		ret = MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state) ? -EIO : 0;
+		write_unlock_irq(&mhi_cntrl->pm_lock);
+		tasklet_enable(&mhi_cntrl->mhi_event->task);
+		return ret;
+	}
+	mhi_cntrl->pm_state = mhi_cntrl->saved_pm_state;
+	mhi_cntrl->dev_state = mhi_cntrl->saved_dev_state;
+	write_unlock_irq(&mhi_cntrl->pm_lock);
+
+	if (mhi_cntrl->pm_state == MHI_PM_M0) {
+		ret = mhi_pm_m0_transition(mhi_cntrl);
+	} else {
+		read_lock_bh(&mhi_cntrl->pm_lock);
+		mhi_cntrl->wake_get(mhi_cntrl, true);
+		mhi_cntrl->wake_put(mhi_cntrl, true);
+		read_unlock_bh(&mhi_cntrl->pm_lock);
+	}
+	tasklet_enable(&mhi_cntrl->mhi_event->task);
+	/* The device may have sent events in the meantime. */
+	for (i = 0; !ret && i < mhi_cntrl->total_ev_rings; i++, mhi_event++)
+		if (!mhi_event->offload_ev)
+			mhi_irq_handler(0, mhi_event);
+	/* It may also have crashed, its interrupt was ignored then. */
+	if (!ret)
+		mhi_intvec_threaded_handler(0, mhi_cntrl);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(mhi_pm_fast_resume);
+
 int __mhi_device_get_sync(struct mhi_controller *mhi_cntrl)
 {
 	int ret;

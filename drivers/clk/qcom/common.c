@@ -9,6 +9,7 @@
 #include <linux/platform_device.h>
 #include <linux/clk-provider.h>
 #include <linux/interconnect-clk.h>
+#include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
 #include <linux/reset-controller.h>
 #include <linux/of.h>
@@ -321,6 +322,18 @@ static void qcom_cc_clk_regs_configure(struct device *dev, const struct qcom_cc_
 		data->clk_regs_configure(dev, regmap);
 }
 
+/*
+ * The clock core holds every clock the bootloader left on until clk_sync_state()
+ * runs, and genpd holds the power domains in the same way. A driver has only one
+ * sync_state callback and registering the GDSCs would claim it for genpd alone,
+ * which keeps the clocks, and with them the XO, on forever.
+ */
+static void qcom_cc_sync_state(struct device *dev)
+{
+	clk_sync_state(dev);
+	of_genpd_sync_state(dev->of_node);
+}
+
 int qcom_cc_really_probe(struct device *dev,
 			 const struct qcom_cc_desc *desc, struct regmap *regmap)
 {
@@ -372,6 +385,9 @@ int qcom_cc_really_probe(struct device *dev,
 		goto put_rpm;
 
 	if (desc->gdscs && desc->num_gdscs) {
+		/* A callback of the driver itself takes precedence. */
+		dev_set_drv_sync_state(dev, qcom_cc_sync_state);
+
 		scd = devm_kzalloc(dev, sizeof(*scd), GFP_KERNEL);
 		if (!scd) {
 			ret = -ENOMEM;

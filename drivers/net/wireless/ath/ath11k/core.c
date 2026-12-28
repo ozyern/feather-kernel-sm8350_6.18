@@ -39,6 +39,30 @@ bool ath11k_ftm_mode;
 module_param_named(ftm_mode, ath11k_ftm_mode, bool, 0444);
 MODULE_PARM_DESC(ftm_mode, "Boots up in factory test mode");
 
+/*
+ * Leave the firmware running on a PCIe link that another processor keeps in
+ * L1SS during system sleep, like the vendor kernel of the sm8350. The firmware
+ * learns about it at boot, so this cannot change later.
+ */
+static unsigned int ath11k_drv_mode;
+module_param_named(drv_sleep, ath11k_drv_mode, uint, 0444);
+MODULE_PARM_DESC(drv_sleep, "PCIe DRV sleep on sm8350 (bit 0: enable, bit 1: vendor platform type)");
+
+bool ath11k_drv_sleep(struct ath11k_base *ab)
+{
+	return (ath11k_drv_mode & BIT(0)) && ab->hif.bus == ATH11K_BUS_PCI &&
+	       (ab->hw_rev == ATH11K_HW_WCN6855_HW11 ||
+		ab->hw_rev == ATH11K_HW_WCN6855_HW20 ||
+		ab->hw_rev == ATH11K_HW_WCN6855_HW21) &&
+	       of_machine_is_compatible("oplus,sm8350");
+}
+EXPORT_SYMBOL(ath11k_drv_sleep);
+
+bool ath11k_drv_vendor_platform(struct ath11k_base *ab)
+{
+	return ath11k_drv_sleep(ab) && (ath11k_drv_mode & BIT(1));
+}
+
 static const struct ath11k_hw_params ath11k_hw_params[] = {
 	{
 		.hw_rev = ATH11K_HW_IPQ8074,
